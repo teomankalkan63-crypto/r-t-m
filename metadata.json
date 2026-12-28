@@ -1,0 +1,6 @@
+{
+  "name": "Ritim — Alışkanlık Ajandası",
+  "description": "Bulut senkronizasyonlu, onay kutusu ve sayısal hedef destekli, AI haftalık değerlendirme sunan editoryal alışkanlık ajandası.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

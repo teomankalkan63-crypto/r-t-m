@@ -1,0 +1,331 @@
+import 'dotenv/config';
+import express, { type Request, type Response, type NextFunction } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI } from '@google/genai';
+import { initializeApp, getApps, getApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { createServer as createViteServer } from 'vite';
+import type { WeeklyReviewRequestPayload } from './src/types';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const isProd = process.env.NODE_ENV === 'production';
+const PORT = Number(process.env.PORT) || 3000;
+
+function loadFirebaseProjectId(): string | undefined {
+  try {
+    const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as { projectId?: string };
+      return parsed.projectId;
+    }
+  } catch {
+    // ignore read error
+  }
+  return undefined;
+}
+
+const projectId = loadFirebaseProjectId();
+const adminApp = projectId
+  ? getApps().length
+    ? getApp()
+    : initializeApp({ projectId })
+  : undefined;
+
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+});
+
+interface AuthenticatedRequest extends Request {
+  uid?: string;
+}
+
+async function verifyFirebaseToken(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  if (!adminApp) {
+    res.status(503).json({ error: 'Kimlik doğrulama yapılandırması bulunamadı.' });
+    return;
+  }
+
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Bu işlem için giriş yapmanız gerekiyor.' });
+    return;
+  }
+
+  const token = header.slice('Bearer '.length).trim();
+  if (!token) {
+    res.status(401).json({ error: 'Geçersiz oturum belirteci.' });
+    return;
+  }
+
+  try {
+    const decoded = await getAuth(adminApp).verifyIdToken(token);
+    if (!decoded.email_verified) {
+      res.status(403).json({ error: 'Doğrulanmış bir e-posta hesabı gereklidir.' });
+      return;
+    }
+    req.uid = decoded.uid;
+    next();
+  } catch (err) {
+    console.error('Token doğrulama hatası:', err instanceof Error ? err.message : String(err));
+    res.status(401).json({ error: 'Oturum süreniz dolmuş olabilir. Lütfen yeniden giriş yapın.' });
+  }
+}
+
+function validateReviewRequestBody(body: unknown): { ok: true; data: WeeklyReviewRequestPayload } | { ok: false; error: string } {
+  if (!body || typeof body !== 'object') {
+    return { ok: false, error: 'Geçersiz istek gövdesi.' };
+  }
+  const b = body as Record<string, unknown>;
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+
+  if (typeof b.weekStart !== 'string' || !dateRe.test(b.weekStart)) {
+    return { ok: false, error: 'Geçersiz hafta başlangıç tarihi.' };
+  }
+  if (typeof b.weekEnd !== 'string' || !dateRe.test(b.weekEnd)) {
+    return { ok: false, error: 'Geçersiz hafta bitiş tarihi.' };
+  }
+  if (!Array.isArray(b.habits) || b.habits.length === 0) {
+    return { ok: false, error: 'Değerlendirme oluşturmak için en az bir aktif alışkanlık gerekiyor.' };
+  }
+
+  const habits = b.habits.slice(0, 40).map((item) => {
+    const h = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+    return {
+      title: String(h.title ?? '').slice(0, 80),
+      category: String(h.category ?? 'Kisisel') as WeeklyReviewRequestPayload['habits'][number]['category'],
+      trackingType: (h.trackingType === 'numeric' ? 'numeric' : 'boolean') as 'boolean' | 'numeric',
+      targetValue: Number(h.targetValue) || 1,
+      unit: String(h.unit ?? '').slice(0, 24),
+      scheduledDays: Math.max(0, Math.min(7, Number(h.scheduledDays) || 0)),
+      completedDays: Math.max(0, Math.min(7, Number(h.completedDays) || 0)),
+      averageRatio: Math.max(0, Math.min(100, Number(h.averageRatio) || 0)),
+      currentStreak: Math.max(0, Math.min(3650, Number(h.currentStreak) || 0)),
+      totalValueLogged: Math.max(0, Math.min(10000000, Number(h.totalValueLogged) || 0)),
+    };
+  });
+
+  const dailyRates = Array.isArray(b.dailyRates)
+    ? b.dailyRates.slice(0, 7).map((item) => {
+        const d = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+        return {
+          date: String(d.date ?? '').slice(0, 10),
+          dayLabel: String(d.dayLabel ?? '').slice(0, 10),
+          rate: Math.max(0, Math.min(100, Number(d.rate) || 0)),
+          completed: Math.max(0, Math.min(100, Number(d.completed) || 0)),
+          scheduled: Math.max(0, Math.min(100, Number(d.scheduled) || 0)),
+        };
+      })
+    : [];
+
+  return {
+    ok: true,
+    data: {
+      weekStart: b.weekStart,
+      weekEnd: b.weekEnd,
+      completionRate: Math.max(0, Math.min(100, Number(b.completionRate) || 0)),
+      totalScheduled: Math.max(0, Math.min(1000, Number(b.totalScheduled) || 0)),
+      totalCompleted: Math.max(0, Math.min(1000, Number(b.totalCompleted) || 0)),
+      reflectionNote: typeof b.reflectionNote === 'string' ? b.reflectionNote.slice(0, 1200) : '',
+      habits,
+      dailyRates,
+    },
+  };
+}
+
+const WEEKLY_REVIEW_SCHEMA = {
+  type: 'object',
+  properties: {
+    headline: {
+      type: 'string',
+      description: 'Haftayı özetleyen kısa, zarif, editoryal bir Türkçe başlık (en fazla 10 kelime).',
+    },
+    summary: {
+      type: 'string',
+      description: 'Sakin, gerçekçi ve yargılamayan 2-3 cümlelik Türkçe haftalık değerlendirme özeti.',
+    },
+    wins: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Somut verilere dayanan 2-3 güçlü yön ve başarı maddesi (her biri tek cümle).',
+    },
+    frictionPoints: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Aksayan günler veya düşük oranlı alışkanlıklara dair 1-3 nazik gözlem (her biri tek cümle).',
+    },
+    recommendations: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          title: {
+            type: 'string',
+            description: 'Kısa öneri başlığı (en fazla 6 kelime).',
+          },
+          rationale: {
+            type: 'string',
+            description: 'Önerinin neden işe yarayacağını açıklayan somut 1-2 cümle.',
+          },
+          suggestedHabit: {
+            type: 'object',
+            description: 'İsteğe bağlı olarak kullanıcının tek tıkla ekleyebileceği tamamlayıcı küçük alışkanlık.',
+            properties: {
+              title: { type: 'string' },
+              description: { type: 'string' },
+              category: {
+                type: 'string',
+                enum: ['Saglik', 'Zihin', 'Uretkenlik', 'Iliski', 'Kisisel'],
+              },
+              timeOfDay: {
+                type: 'string',
+                enum: ['morning', 'afternoon', 'evening', 'anytime'],
+              },
+              trackingType: {
+                type: 'string',
+                enum: ['boolean', 'numeric'],
+              },
+              targetValue: { type: 'number' },
+              stepValue: { type: 'number' },
+              unit: { type: 'string' },
+              frequencyDays: {
+                type: 'array',
+                items: { type: 'integer' },
+              },
+            },
+            required: ['title', 'category', 'timeOfDay', 'trackingType', 'targetValue', 'stepValue', 'unit', 'frequencyDays'],
+          },
+        },
+        required: ['title', 'rationale'],
+      },
+      description: 'Önümüzdeki hafta için tam 3 uygulanabilir öneri. En az 1 tanesinde küçük, gerçekçi bir suggestedHabit ekle.',
+    },
+  },
+  required: ['headline', 'summary', 'wins', 'frictionPoints', 'recommendations'],
+};
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '100kb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  app.post('/api/ai/weekly-review', verifyFirebaseToken, async (req: AuthenticatedRequest, res: Response) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({
+        error: 'Yapay zeka servisi şu anda yapılandırılmamış. Lütfen GEMINI_API_KEY ayarını kontrol edin.',
+      });
+      return;
+    }
+
+    const validation = validateReviewRequestBody(req.body);
+    if (!validation.ok) {
+      res.status(400).json({ error: validation.error });
+      return;
+    }
+
+    const stats = validation.data;
+    const habitLines = stats.habits
+      .map((h) => {
+        const targetInfo =
+          h.trackingType === 'numeric'
+            ? ` (sayısal hedef: günlük ${h.targetValue} ${h.unit}, haftalık toplam kaydedilen: ${h.totalValueLogged} ${h.unit})`
+            : ' (onay kutusu)';
+        return `- ${h.title} [${h.category}]${targetInfo}: ${h.completedDays}/${h.scheduledDays} gün tamamlandı, ortalama oran %${h.averageRatio}, aktif seri ${h.currentStreak} gün`;
+      })
+      .join('\n');
+
+    const dayLines = stats.dailyRates
+      .map((d) => `${d.dayLabel} (${d.date}): %${d.rate} (${d.completed}/${d.scheduled})`)
+      .join('\n');
+
+    const prompt = [
+      `Hafta: ${stats.weekStart} — ${stats.weekEnd}`,
+      `Genel haftalık tamamlama oranı: %${stats.completionRate} (${stats.totalCompleted}/${stats.totalScheduled})`,
+      '',
+      'Günlük dağılım:',
+      dayLines,
+      '',
+      'Alışkanlık bazlı veriler:',
+      habitLines,
+      '',
+      stats.reflectionNote
+        ? `Kullanıcının bu haftaya dair ajanda notu:\n"${stats.reflectionNote}"`
+        : 'Kullanıcı bu hafta ek bir ajanda notu yazmadı.',
+    ].join('\n');
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction:
+          'Sen Ritim adlı sakin, defter estetiğine sahip Türkçe bir alışkanlık ajandasının haftalık değerlendirme editörüsün. Verilere sadık kalarak sıcak, gerçekçi, abartısız ve uygulanabilir bir Türkçe değerlendirme yaz. Asla klişe motivasyon sloganları veya ünlem yağmuru kullanma. Başlık, özet, güçlü yönler, aksayan noktalar ve 3 somut öneri üret. Önerilerde mevcut listeyi gereksiz şişirmeden küçük, sürdürülebilir bir iyileştirmeye odaklan.',
+        input: prompt,
+        store: false,
+        generation_config: {
+          thinking_level: 'low',
+        },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: WEEKLY_REVIEW_SCHEMA,
+        },
+      });
+
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) {
+        res.status(502).json({ error: 'Yapay zekadan boş bir yanıt alındı. Lütfen tekrar deneyin.' });
+        return;
+      }
+
+      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      res.json(parsed);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error('Gemini weekly review hatası:', message);
+      if (message.includes('429') || message.includes('RESOURCE_EXHAUSTED')) {
+        res.status(429).json({
+          error: 'API kullanım kotasına ulaşıldı. Lütfen biraz sonra tekrar deneyin veya Settings > Secrets panelinden faturalandırmalı bir anahtar seçin.',
+        });
+        return;
+      }
+      if (message.includes('403') || message.includes('API_KEY_INVALID') || message.includes('PERMISSION_DENIED')) {
+        res.status(403).json({
+          error: 'Gemini API anahtarı geçersiz veya yetkisiz. Lütfen Settings > Secrets panelini kontrol edin.',
+        });
+        return;
+      }
+      res.status(500).json({
+        error: 'Haftalık değerlendirme şu anda oluşturulamadı. Lütfen tekrar deneyin.',
+      });
+    }
+  });
+
+  if (!isProd) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Ritim sunucusu http://localhost:${PORT} adresinde çalışıyor.`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Sunucu başlatma hatası:', err);
+  process.exit(1);
+});

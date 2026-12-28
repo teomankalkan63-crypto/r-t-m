@@ -1,0 +1,290 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Kullanıcının temel hesap ve ajanda tercihleri.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth kullanıcı kimliği."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Görünür kullanıcı adı."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Kullanıcı e-posta adresi (yalnızca sahibi okuyabilir)."
+        },
+        "weekStartsOn": {
+          "type": "integer",
+          "description": "Hafta başlangıç günü (1 = Pazartesi)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Hesap oluşturma sunucu zaman damgası."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Son güncelleme sunucu zaman damgası."
+        }
+      },
+      "required": ["uid", "displayName", "weekStartsOn", "createdAt", "updatedAt"]
+    },
+    "Habit": {
+      "title": "Habit",
+      "description": "Kullanıcının onay kutusu veya sayısal hedef tabanlı alışkanlık tanımı.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Saglik", "Zihin", "Uretkenlik", "Iliski", "Kisisel"]
+        },
+        "timeOfDay": {
+          "type": "string",
+          "enum": ["morning", "afternoon", "evening", "anytime"]
+        },
+        "trackingType": {
+          "type": "string",
+          "enum": ["boolean", "numeric"]
+        },
+        "targetValue": {
+          "type": "number"
+        },
+        "stepValue": {
+          "type": "number"
+        },
+        "unit": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "frequencyDays": {
+          "type": "array",
+          "description": "0 (Pazar) - 6 (Cumartesi) arası aktif gün numaraları (en fazla 7)."
+        },
+        "archived": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "description",
+        "category",
+        "timeOfDay",
+        "trackingType",
+        "targetValue",
+        "stepValue",
+        "unit",
+        "frequencyDays",
+        "archived",
+        "order",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "HabitLog": {
+      "title": "HabitLog",
+      "description": "Belirli bir gün ve alışkanlık için tekil ilerleme kaydı.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "habitId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "value": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "habitId", "date", "completed", "value", "updatedAt"]
+    },
+    "WeeklyReflection": {
+      "title": "WeeklyReflection",
+      "description": "Kullanıcının belirli bir haftaya ait serbest ajanda notu.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "weekStart": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "weekStart", "note", "updatedAt"]
+    },
+    "WeeklyReview": {
+      "title": "WeeklyReview",
+      "description": "Gemini tarafından üretilmiş yapılandırılmış haftalık değerlendirme fasikülü.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "weekStart": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "weekEnd": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "headline": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "wins": {
+          "type": "array",
+          "description": "En fazla 5 öne çıkan başarı maddesi."
+        },
+        "frictionPoints": {
+          "type": "array",
+          "description": "En fazla 5 aksayan nokta gözlemi."
+        },
+        "recommendations": {
+          "type": "array",
+          "description": "En fazla 5 uygulanabilir öneri."
+        },
+        "completionRate": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "weekStart",
+        "weekEnd",
+        "headline",
+        "summary",
+        "wins",
+        "frictionPoints",
+        "recommendations",
+        "completionRate",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Doğrulanmış kullanıcının kendi profili ve haftalık tercihleri."
+    },
+    "/users/{userId}/habits/{habitId}": {
+      "schema": { "$ref": "#/entities/Habit" },
+      "description": "Kullanıcıya ait alışkanlık tanımları."
+    },
+    "/users/{userId}/logs/{logId}": {
+      "schema": { "$ref": "#/entities/HabitLog" },
+      "description": "Deterministik kimlikli ({habitId}_{YYYY-MM-DD}) günlük kayıtlar."
+    },
+    "/users/{userId}/reflections/{weekStart}": {
+      "schema": { "$ref": "#/entities/WeeklyReflection" },
+      "description": "Haftalık serbest ajanda yansıma notları."
+    },
+    "/users/{userId}/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/WeeklyReview" },
+      "description": "Saklanan AI destekli haftalık değerlendirme raporları."
+    }
+  }
+}

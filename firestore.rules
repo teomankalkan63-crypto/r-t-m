@@ -1,0 +1,311 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net: varsayılan olarak tüm erişimleri kapat.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Ortak Yardımcılar ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isDateString(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // --- Doğrulama Şablonları (firebase-blueprint.json ile senkron) ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'weekStartsOn', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'weekStartsOn', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidString(data.displayName, 1, 80)
+        && (!('email' in data) || isValidString(data.email, 3, 160))
+        && data.weekStartsOn is int
+        && data.weekStartsOn == 1
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(cat) {
+      return cat is string && cat in ['Saglik', 'Zihin', 'Uretkenlik', 'Iliski', 'Kisisel'];
+    }
+
+    function isValidTimeOfDay(slot) {
+      return slot is string && slot in ['morning', 'afternoon', 'evening', 'anytime'];
+    }
+
+    function isValidTrackingType(t) {
+      return t is string && t in ['boolean', 'numeric'];
+    }
+
+    function isValidFrequencyDays(days) {
+      return days is list
+        && days.size() >= 1
+        && days.size() <= 7
+        && days[0] is int
+        && days.hasOnly([0, 1, 2, 3, 4, 5, 6]);
+    }
+
+    function isValidHabit(data, userId, habitId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'description', 'category', 'timeOfDay',
+          'trackingType', 'targetValue', 'stepValue', 'unit',
+          'frequencyDays', 'archived', 'order', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'description', 'category', 'timeOfDay',
+          'trackingType', 'targetValue', 'stepValue', 'unit',
+          'frequencyDays', 'archived', 'order', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == habitId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidString(data.title, 1, 80)
+        && isValidString(data.description, 0, 240)
+        && isValidCategory(data.category)
+        && isValidTimeOfDay(data.timeOfDay)
+        && isValidTrackingType(data.trackingType)
+        && data.targetValue is number
+        && data.targetValue >= 1
+        && data.targetValue <= 100000
+        && data.stepValue is number
+        && data.stepValue >= 0.1
+        && data.stepValue <= 100000
+        && isValidString(data.unit, 0, 24)
+        && isValidFrequencyDays(data.frequencyDays)
+        && data.archived is bool
+        && data.order is int
+        && data.order >= 0
+        && data.order <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHabitLog(data, userId, logId) {
+      return data.keys().hasAll(['ownerId', 'habitId', 'date', 'completed', 'value', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'habitId', 'date', 'completed', 'value', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.habitId)
+        && isDateString(data.date)
+        && logId == (data.habitId + '_' + data.date)
+        && data.completed is bool
+        && data.value is number
+        && data.value >= 0
+        && data.value <= 1000000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReflection(data, userId, weekStart) {
+      return data.keys().hasAll(['ownerId', 'weekStart', 'note', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'weekStart', 'note', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isDateString(data.weekStart)
+        && data.weekStart == weekStart
+        && isValidString(data.note, 0, 1200)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBoundedTextList(items, maxItems) {
+      return items is list
+        && items.size() <= maxItems
+        && (items.size() == 0 || (items[0] is string && items[0].size() <= 300));
+    }
+
+    function isValidRecommendationList(items) {
+      return items is list
+        && items.size() <= 5
+        && (
+          items.size() == 0
+          || (
+            items[0] is map
+            && items[0].keys().hasAll(['title', 'rationale'])
+            && items[0].keys().hasOnly(['title', 'rationale', 'suggestedHabit'])
+            && isValidString(items[0].title, 1, 100)
+            && isValidString(items[0].rationale, 1, 300)
+            && (!('suggestedHabit' in items[0]) || items[0].suggestedHabit is map)
+          )
+        );
+    }
+
+    function isValidReview(data, userId, reviewId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'weekStart', 'weekEnd', 'headline', 'summary',
+          'wins', 'frictionPoints', 'recommendations', 'completionRate', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'weekStart', 'weekEnd', 'headline', 'summary',
+          'wins', 'frictionPoints', 'recommendations', 'completionRate', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == reviewId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isDateString(data.weekStart)
+        && isDateString(data.weekEnd)
+        && isValidString(data.headline, 1, 140)
+        && isValidString(data.summary, 1, 1000)
+        && isValidBoundedTextList(data.wins, 5)
+        && isValidBoundedTextList(data.frictionPoints, 5)
+        && isValidRecommendationList(data.recommendations)
+        && data.completionRate is number
+        && data.completionRate >= 0
+        && data.completionRate <= 100
+        && data.createdAt is timestamp;
+    }
+
+    // --- Kullanıcı Profili ve Alt Koleksiyonları ---
+    match /users/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'weekStartsOn', 'updatedAt']);
+
+      allow delete: if false;
+
+      // Alışkanlıklar
+      match /habits/{habitId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(habitId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(habitId)
+          && isValidHabit(incoming(), userId, habitId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(habitId)
+          && isValidHabit(incoming(), userId, habitId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Eylem 1: Alışkanlık detaylarını düzenle
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'category', 'timeOfDay',
+              'trackingType', 'targetValue', 'stepValue', 'unit',
+              'frequencyDays', 'order', 'updatedAt'
+            ])
+            // Eylem 2: Arşivle veya geri yükle
+            || incoming().diff(existing()).affectedKeys().hasOnly(['archived', 'updatedAt'])
+          );
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(habitId);
+      }
+
+      // Günlük Kayıtlar
+      match /logs/{logId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(logId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && isValidHabitLog(incoming(), userId, logId)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId)/habits/$(incoming().habitId));
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(logId)
+          && isValidHabitLog(incoming(), userId, logId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().habitId == existing().habitId
+          && incoming().date == existing().date
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'value', 'updatedAt']);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(logId);
+      }
+
+      // Haftalık Yansıma Notları
+      match /reflections/{weekStart} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isDateString(weekStart);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isDateString(weekStart)
+          && isValidReflection(incoming(), userId, weekStart)
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isDateString(weekStart)
+          && isValidReflection(incoming(), userId, weekStart)
+          && incoming().ownerId == existing().ownerId
+          && incoming().weekStart == existing().weekStart
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['note', 'updatedAt']);
+
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isDateString(weekStart);
+      }
+
+      // AI Haftalık Değerlendirmeler
+      match /reviews/{reviewId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(reviewId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(reviewId)
+          && isValidReview(incoming(), userId, reviewId)
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(reviewId);
+      }
+    }
+  }
+}
