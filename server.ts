@@ -75,8 +75,8 @@ async function verifyFirebaseToken(req: AuthenticatedRequest, res: Response, nex
 
   try {
     const decoded = await getAuth(adminApp).verifyIdToken(token);
-    if (!decoded.email_verified) {
-      res.status(403).json({ error: 'Doğrulanmış bir e-posta hesabı gereklidir.' });
+    if (decoded.firebase?.sign_in_provider === 'anonymous') {
+      res.status(403).json({ error: 'Bu işlem için Google hesabıyla giriş yapmanız gerekiyor.' });
       return;
     }
     req.uid = decoded.uid;

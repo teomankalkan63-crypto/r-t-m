@@ -28,12 +28,13 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+    function isNonAnonymousUser() {
+      return isSignedIn()
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
     }
 
-    function isVerifiedOwner(userId) {
-      return isVerifiedUser() && request.auth.uid == userId;
+    function isOwner(userId) {
+      return isNonAnonymousUser() && request.auth.uid == userId;
     }
 
     function isValidString(val, minLen, maxLen) {
@@ -191,16 +192,16 @@ service cloud.firestore {
 
     // --- Kullanıcı Profili ve Alt Koleksiyonları ---
     match /users/{userId} {
-      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
 
-      allow create: if isVerifiedOwner(userId)
+      allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isVerifiedOwner(userId)
+      allow update: if isOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
@@ -212,17 +213,17 @@ service cloud.firestore {
 
       // Alışkanlıklar
       match /habits/{habitId} {
-        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(habitId);
-        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(habitId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
 
-        allow create: if isVerifiedOwner(userId)
+        allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(habitId)
           && isValidHabit(incoming(), userId, habitId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
 
-        allow update: if isVerifiedOwner(userId)
+        allow update: if isOwner(userId)
           && isValidId(userId)
           && isValidId(habitId)
           && isValidHabit(incoming(), userId, habitId)
@@ -241,22 +242,22 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly(['archived', 'updatedAt'])
           );
 
-        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(habitId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(habitId);
       }
 
       // Günlük Kayıtlar
       match /logs/{logId} {
-        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(logId);
-        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(logId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
 
-        allow create: if isVerifiedOwner(userId)
+        allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(logId)
           && isValidHabitLog(incoming(), userId, logId)
           && incoming().updatedAt == request.time
           && exists(/databases/$(database)/documents/users/$(userId)/habits/$(incoming().habitId));
 
-        allow update: if isVerifiedOwner(userId)
+        allow update: if isOwner(userId)
           && isValidId(userId)
           && isValidId(logId)
           && isValidHabitLog(incoming(), userId, logId)
@@ -266,21 +267,21 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'value', 'updatedAt']);
 
-        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(logId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(logId);
       }
 
       // Haftalık Yansıma Notları
       match /reflections/{weekStart} {
-        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isDateString(weekStart);
-        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isOwner(userId) && isValidId(userId) && isDateString(weekStart);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
 
-        allow create: if isVerifiedOwner(userId)
+        allow create: if isOwner(userId)
           && isValidId(userId)
           && isDateString(weekStart)
           && isValidReflection(incoming(), userId, weekStart)
           && incoming().updatedAt == request.time;
 
-        allow update: if isVerifiedOwner(userId)
+        allow update: if isOwner(userId)
           && isValidId(userId)
           && isDateString(weekStart)
           && isValidReflection(incoming(), userId, weekStart)
@@ -289,22 +290,22 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['note', 'updatedAt']);
 
-        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isDateString(weekStart);
+        allow delete: if isOwner(userId) && isValidId(userId) && isDateString(weekStart);
       }
 
       // AI Haftalık Değerlendirmeler
       match /reviews/{reviewId} {
-        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(reviewId);
-        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(reviewId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
 
-        allow create: if isVerifiedOwner(userId)
+        allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(reviewId)
           && isValidReview(incoming(), userId, reviewId)
           && incoming().createdAt == request.time;
 
         allow update: if false;
-        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(reviewId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(reviewId);
       }
     }
   }
