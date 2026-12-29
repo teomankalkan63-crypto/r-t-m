@@ -6,13 +6,17 @@ import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import { initializeApp, getApps, getApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { createServer as createViteServer } from 'vite';
 import type { WeeklyReviewRequestPayload } from './src/types';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const isProd = process.env.NODE_ENV === 'production';
+const distPath = path.resolve(__dirname, 'dist');
+const hasDist = fs.existsSync(path.join(distPath, 'index.html'));
+const isProd =
+  process.env.NODE_ENV === 'production' ||
+  process.env.npm_lifecycle_event === 'start' ||
+  (hasDist && process.env.DISABLE_HMR !== 'true' && process.env.NODE_ENV !== 'development');
 const PORT = Number(process.env.PORT) || 3000;
 
 function loadFirebaseProjectId(): string | undefined {
@@ -35,10 +39,17 @@ const adminApp = projectId
     : initializeApp({ projectId })
   : undefined;
 
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+let cachedAi: GoogleGenAI | null = null;
+function getGeminiClient(): GoogleGenAI | null {
+  if (!process.env.GEMINI_API_KEY) return null;
+  if (!cachedAi) {
+    cachedAi = new GoogleGenAI({
+      apiKey: process.env.GEMINI_API_KEY,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedAi;
+}
 
 interface AuthenticatedRequest extends Request {
   uid?: string;
@@ -212,12 +223,18 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '100kb' }));
 
+  app.use((_req, res, next) => {
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    next();
+  });
+
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
   });
 
   app.post('/api/ai/weekly-review', verifyFirebaseToken, async (req: AuthenticatedRequest, res: Response) => {
-    if (!process.env.GEMINI_API_KEY) {
+    const ai = getGeminiClient();
+    if (!ai) {
       res.status(503).json({
         error: 'Yapay zeka servisi şu anda yapılandırılmamış. Lütfen GEMINI_API_KEY ayarını kontrol edin.',
       });
@@ -307,13 +324,13 @@ async function startServer() {
   });
 
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));

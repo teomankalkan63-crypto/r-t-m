@@ -58,6 +58,7 @@ function JournalApp() {
   const [reflection, setReflection] = useState<WeeklyReflection | null>(null);
   const [reviews, setReviews] = useState<WeeklyReview[]>([]);
   const [dataLoading, setDataLoading] = useState(false);
+  const [dataError, setDataError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; tone: 'ok' | 'err' } | null>(null);
 
   const [reflectionSaving, setReflectionSaving] = useState(false);
@@ -82,11 +83,17 @@ function JournalApp() {
     void testConnection();
   }, []);
 
-  // Firebase Auth geçiş kapısı
+  // Firebase Auth geçiş kapısı + takılma koruması
   useEffect(() => {
+    const authTimer = window.setTimeout(() => {
+      setAuthReady(true);
+    }, 5000);
+
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      window.clearTimeout(authTimer);
       setUser(nextUser);
       setAuthReady(true);
+      setDataError(null);
       if (nextUser) {
         try {
           await ensureUserProfile(nextUser);
@@ -98,9 +105,13 @@ function JournalApp() {
         setLogsMap({});
         setReflection(null);
         setReviews([]);
+        setDataLoading(false);
       }
     });
-    return unsubscribe;
+    return () => {
+      window.clearTimeout(authTimer);
+      unsubscribe();
+    };
   }, []);
 
   // Dinamik sorgu aralığı: seçili haftanın en az 120 gün gerisine kadar (seri hesapları için)
@@ -115,16 +126,37 @@ function JournalApp() {
   useEffect(() => {
     if (!authReady || !uid) return;
     setDataLoading(true);
+    setDataError(null);
+
+    const loadTimer = window.setTimeout(() => {
+      setDataLoading(false);
+    }, 8000);
+
     const unsubHabits = subscribeHabits(
       uid,
       (list) => {
+        window.clearTimeout(loadTimer);
         setHabits(list);
         setDataLoading(false);
+        setDataError(null);
       },
       (err) => {
+        window.clearTimeout(loadTimer);
         setDataLoading(false);
-        showToast('Alışkanlıklar yüklenemedi.', 'err');
         console.error(err);
+        const lower = err.message.toLowerCase();
+        if (lower.includes('permission') || lower.includes('insufficient')) {
+          setDataError(
+            'Hesabınızın verilerine erişim doğrulanamadı. Doğrulanmış bir Google hesabı ile yeniden giriş yapmayı deneyin.'
+          );
+        } else if (lower.includes('quota')) {
+          setDataError(
+            'Günlük veritabanı kullanım kotasına ulaşıldı. Kota gece yarısında (Pasifik saati) yenilenir.'
+          );
+        } else {
+          setDataError('Alışkanlıklarınız şu anda yüklenemedi. Lütfen bağlantınızı kontrol edin.');
+        }
+        showToast('Alışkanlıklar yüklenemedi.', 'err');
       }
     );
 
@@ -135,6 +167,7 @@ function JournalApp() {
     );
 
     return () => {
+      window.clearTimeout(loadTimer);
       unsubHabits();
       unsubReviews();
     };
@@ -168,12 +201,35 @@ function JournalApp() {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const code = (err as { code?: string })?.code ?? '';
-      if (code === 'auth/popup-closed-by-user') {
+      console.error('Google giriş hatası:', code, err);
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setAuthError(null);
       } else if (code === 'auth/popup-blocked') {
-        setAuthError('Tarayıcı giriş penceresini engelledi. Lütfen açılır pencerelere izin verip tekrar deneyin.');
+        setAuthError(
+          'Tarayıcı Google giriş penceresini engelledi. Adres çubuğundan açılır pencerelere izin verip tekrar deneyin.'
+        );
+      } else if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setAuthError(
+          `Bu alan adı (${host}) Firebase giriş ayarlarında izinli değil. Firebase Console > Authentication > Authorized domains bölümüne eklenmesi gerekir.`
+        );
+      } else if (
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/web-storage-unsupported'
+      ) {
+        setAuthError(
+          'Bu uygulama içi tarayıcı Google girişini desteklemiyor. Lütfen bağlantıyı Chrome veya Safari tarayıcısında açın.'
+        );
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError('İnternet bağlantısı kurulamadı. Bağlantınızı kontrol edip tekrar deneyin.');
+      } else if (code === 'auth/too-many-requests') {
+        setAuthError('Çok fazla deneme yapıldı. Lütfen biraz bekleyip tekrar deneyin.');
       } else {
-        setAuthError('Google ile giriş yapılamadı. Lütfen tekrar deneyin.');
+        setAuthError(
+          code
+            ? `Google ile giriş yapılamadı (${code}). Lütfen tekrar deneyin.`
+            : 'Google ile giriş yapılamadı. Lütfen tekrar deneyin.'
+        );
       }
     } finally {
       setSigningIn(false);
@@ -426,6 +482,24 @@ function JournalApp() {
       />
 
       <main>
+        {dataError ? (
+          <div className="max-w-6xl mx-auto px-4 md:px-10 pt-6">
+            <div
+              role="alert"
+              className="bg-rust-tint border border-rust/25 text-rust text-sm px-5 py-4 rounded-md flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <span>{dataError}</span>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="text-xs font-medium underline underline-offset-4 whitespace-nowrap self-start sm:self-auto"
+              >
+                Çıkış yap ve yenile
+              </button>
+            </div>
+          </div>
+        ) : null}
+
         {dataLoading ? (
           <div className="max-w-6xl mx-auto px-4 md:px-10 py-16">
             <p className="text-sm text-ink-muted">Ajanda sayfalarınız yükleniyor…</p>
