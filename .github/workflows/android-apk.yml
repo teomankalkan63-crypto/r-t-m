@@ -29,13 +29,76 @@ jobs:
           npx vite build
           npx cap sync android
 
+      - name: Configure release keystore (if secrets are set)
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+            echo "has_release=true" >> "$GITHUB_OUTPUT"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          else
+            echo "has_release=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Release keystore secrets are missing. Building a debug APK whose SHA-1 changes on every build."
+          fi
+
+      - name: Build Signed Release APK
+        if: steps.keystore.outputs.has_release == 'true'
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease --stacktrace
+
       - name: Build Debug APK
+        if: steps.keystore.outputs.has_release != 'true'
         run: |
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace
 
-      - name: Upload APK
+      - name: Print APK SHA-1 Fingerprint
+        env:
+          HAS_RELEASE: ${{ steps.keystore.outputs.has_release }}
+        run: |
+          if [ "$HAS_RELEASE" = "true" ]; then
+            APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
+          else
+            APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          fi
+          APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          echo "### APK Imza Bilgisi" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Dosya: \`$APK_PATH\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$APKSIGNER" ]; then
+            CERT_INFO="$("$APKSIGNER" verify --print-certs "$APK_PATH" 2>&1 || true)"
+          else
+            CERT_INFO="$(keytool -printcert -jarfile "$APK_PATH" 2>&1 || true)"
+          fi
+          echo "$CERT_INFO"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          echo "$CERT_INFO" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.keystore"
+
+      - name: Upload Release APK
+        if: steps.keystore.outputs.has_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rtm-app-release
+          path: android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Upload Debug APK
+        if: steps.keystore.outputs.has_release != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: rtm-app-debug

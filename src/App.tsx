@@ -252,14 +252,38 @@ function JournalApp() {
         await signInWithPopup(auth, googleProvider);
       }
     } catch (err) {
-      const code = (err as { code?: string })?.code ?? '';
-      console.error('Google giriş hatası:', code, err);
+      const errObj = err as { code?: string; message?: string };
+      const code = errObj?.code ?? '';
+      const message = errObj?.message ?? (err instanceof Error ? err.message : '');
+      const lower = message.toLowerCase();
+      console.error('Google giriş hatası:', code, message, err);
+
       if (
         code === 'auth/popup-closed-by-user' ||
         code === 'auth/cancelled-popup-request' ||
         code === 'USER_CANCELLED'
       ) {
         setAuthError(null);
+      } else if (
+        lower.includes('not configured for this installed build') ||
+        lower.includes('28444') ||
+        lower.includes('28404') ||
+        lower.includes('developer console is not set up')
+      ) {
+        setAuthError(
+          'Bu APK sürümünün imzası (SHA-1) Google/Firebase ayarlarıyla eşleşmiyor (com.teoman.rtm). Sabit imza anahtarıyla imzalanmış APK\'nın SHA-1 parmak izi Firebase Console > Android uygulaması bölümüne eklenmelidir.'
+        );
+      } else if (lower.includes('[16]') || lower.includes('reauth failed')) {
+        setAuthError(
+          'Google hesap doğrulaması yenilenemedi ([16]). Google Cloud OAuth izin ekranının "External" olduğunu ve test kullanıcısıysanız hesabınızın Test Users listesine eklendiğini kontrol edin.'
+        );
+      } else if (
+        lower.includes('no credentials available') ||
+        lower.includes('nocredentialexception')
+      ) {
+        setAuthError(
+          'Cihazda kullanılabilir bir Google hesabı bulunamadı veya bu uygulama için onay verilmedi. Telefon ayarlarından bir Google hesabı ekleyin ve tekrar deneyin.'
+        );
       } else if (code === 'auth/popup-blocked') {
         setAuthError(
           'Tarayıcı Google giriş penceresini engelledi. Adres çubuğundan açılır pencerelere izin verip tekrar deneyin.'
@@ -276,14 +300,23 @@ function JournalApp() {
         setAuthError(
           'Bu uygulama içi tarayıcı Google girişini desteklemiyor. Lütfen bağlantıyı Chrome veya Safari tarayıcısında açın.'
         );
+      } else if (code === 'auth/invalid-credential') {
+        setAuthError(
+          'Google kimlik belirteci Firebase tarafından kabul edilmedi (auth/invalid-credential). Web Client ID ve Firebase proje ayarlarını kontrol edin.'
+        );
+      } else if (code === 'auth/operation-not-allowed') {
+        setAuthError(
+          'Google ile giriş Firebase Authentication ayarlarında etkin değil. Firebase Console üzerinden etkinleştirin.'
+        );
       } else if (code === 'auth/network-request-failed') {
         setAuthError('İnternet bağlantısı kurulamadı. Bağlantınızı kontrol edip tekrar deneyin.');
       } else if (code === 'auth/too-many-requests') {
         setAuthError('Çok fazla deneme yapıldı. Lütfen biraz bekleyip tekrar deneyin.');
       } else {
+        const detail = code || (message ? message.slice(0, 140) : '');
         setAuthError(
-          code
-            ? `Google ile giriş yapılamadı (${code}). Lütfen tekrar deneyin.`
+          detail
+            ? `Google ile giriş yapılamadı: ${detail}`
             : 'Google ile giriş yapılamadı. Lütfen tekrar deneyin.'
         );
       }
