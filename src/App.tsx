@@ -1,5 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { SocialLogin } from '@capgo/capacitor-social-login';
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithCredential,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HabitFormModal } from './components/HabitFormModal';
 import { TodayView } from './components/TodayView';
@@ -7,7 +16,7 @@ import { TopBar, type ActiveTab } from './components/TopBar';
 import { WeeklyMatrixView } from './components/WeeklyMatrixView';
 import { WeeklyReviewView } from './components/WeeklyReviewView';
 import { WelcomeCover } from './components/WelcomeCover';
-import { auth, googleProvider, testConnection } from './lib/firebase';
+import { auth, googleProvider, googleWebClientId, testConnection } from './lib/firebase';
 import {
   createHabit,
   deleteHabit,
@@ -78,10 +87,38 @@ function JournalApp() {
     }, 3200);
   }, []);
 
-  // Firestore bağlantı testi (açılışta bir kez)
+  const socialLoginInitRef = useRef<Promise<void> | null>(null);
+
+  const ensureSocialLoginInitialized = useCallback((): Promise<void> => {
+    if (!Capacitor.isNativePlatform()) {
+      return Promise.resolve();
+    }
+    if (!socialLoginInitRef.current) {
+      socialLoginInitRef.current = SocialLogin.initialize({
+        google: {
+          webClientId: googleWebClientId,
+          mode: 'online',
+          // Stock BridgeActivity Android apps can hang during AuthorizationClient.authorize();
+          // Firebase signInWithCredential only needs the returned idToken.
+          skipAuthOnlyAuthorizationAfterSignIn: true,
+        },
+      }).catch((err) => {
+        socialLoginInitRef.current = null;
+        throw err;
+      });
+    }
+    return socialLoginInitRef.current;
+  }, []);
+
+  // Firestore bağlantı testi ve yerel platformda Google SocialLogin başlatma
   useEffect(() => {
     void testConnection();
-  }, []);
+    if (Capacitor.isNativePlatform()) {
+      void ensureSocialLoginInitialized().catch((err) => {
+        console.error('SocialLogin başlatma hatası:', err);
+      });
+    }
+  }, [ensureSocialLoginInitialized]);
 
   // Firebase Auth geçiş kapısı + takılma koruması
   useEffect(() => {
@@ -198,11 +235,30 @@ function JournalApp() {
     setSigningIn(true);
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      if (Capacitor.isNativePlatform()) {
+        await ensureSocialLoginInitialized();
+        const response = await SocialLogin.login({
+          provider: 'google',
+          options: {},
+        });
+        const idToken =
+          response.result.responseType === 'online' ? response.result.idToken : null;
+        if (!idToken) {
+          throw new Error('Google kimlik doğrulama belirteci alınamadı.');
+        }
+        const credential = GoogleAuthProvider.credential(idToken);
+        await signInWithCredential(auth, credential);
+      } else {
+        await signInWithPopup(auth, googleProvider);
+      }
     } catch (err) {
       const code = (err as { code?: string })?.code ?? '';
       console.error('Google giriş hatası:', code, err);
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      if (
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        code === 'USER_CANCELLED'
+      ) {
         setAuthError(null);
       } else if (code === 'auth/popup-blocked') {
         setAuthError(
@@ -239,6 +295,9 @@ function JournalApp() {
   async function handleSignOut() {
     try {
       await signOut(auth);
+      if (Capacitor.isNativePlatform()) {
+        await SocialLogin.logout({ provider: 'google' }).catch(() => undefined);
+      }
       setActiveTab('today');
     } catch {
       showToast('Çıkış yapılırken bir sorun oluştu.', 'err');
