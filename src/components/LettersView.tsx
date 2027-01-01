@@ -3,6 +3,7 @@ import { Lock, MailOpen, Plus, Trash2, X } from 'lucide-react';
 import type { TranslationStrings } from '../i18n';
 import type { FutureLetter, LanguageCode } from '../types';
 import { addDays, addOneYear, daysBetween, formatEditorialDate } from '../utils/dates';
+import { getPlannerStrings } from '../utils/plannerI18n';
 import { LIMITS } from '../utils/validation';
 
 interface LettersViewProps {
@@ -37,30 +38,26 @@ export function LettersView({
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [writeDate, setWriteDate] = useState(selectedDate);
-  const [customUnlockDate, setCustomUnlockDate] = useState(() => addOneYear(selectedDate));
+  const [customUnlockDate, setCustomUnlockDate] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const ps = getPlannerStrings(language);
 
   function openCompose() {
     const base = selectedDate || todayKey;
     setWriteDate(base);
-    setCustomUnlockDate(addOneYear(base));
+    setCustomUnlockDate('');
     setFormError(null);
     setComposeOpen(true);
   }
 
   function handleWriteDateChange(nextDate: string) {
     setWriteDate(nextDate);
-    if (/^\d{4}-\d{2}-\d{2}$/.test(nextDate)) {
-      setCustomUnlockDate(addOneYear(nextDate));
-    }
   }
 
-  const nextUnlockDate =
-    /^\d{4}-\d{2}-\d{2}$/.test(customUnlockDate) && customUnlockDate > writeDate
-      ? customUnlockDate
-      : addOneYear(writeDate);
-  const lockDurationDays = Math.max(1, daysBetween(writeDate, nextUnlockDate));
+  const hasValidUnlockDate = /^\d{4}-\d{2}-\d{2}$/.test(customUnlockDate);
+  const isUnlockAfterWrite = hasValidUnlockDate && customUnlockDate > writeDate;
+  const lockDurationDays = isUnlockAfterWrite ? Math.max(1, daysBetween(writeDate, customUnlockDate)) : 0;
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -69,8 +66,12 @@ export function LettersView({
       setFormError(`${strings.letterTitleLabel} / ${strings.letterBodyLabel}`);
       return;
     }
-    if (nextUnlockDate <= writeDate) {
-      setFormError(strings.sealedUntil);
+    if (!hasValidUnlockDate) {
+      setFormError(ps.letterChooseUnlockDate);
+      return;
+    }
+    if (!isUnlockAfterWrite) {
+      setFormError(ps.letterUnlockMustBeFuture);
       return;
     }
     setSaving(true);
@@ -79,10 +80,11 @@ export function LettersView({
         title: title.trim(),
         content: content.trim(),
         createdDate: writeDate,
-        unlockDate: nextUnlockDate,
+        unlockDate: customUnlockDate,
       });
       setTitle('');
       setContent('');
+      setCustomUnlockDate('');
       setComposeOpen(false);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : strings.save);
@@ -266,15 +268,18 @@ export function LettersView({
                     id="letter-unlock-date"
                     type="date"
                     min={addDays(writeDate, 1)}
-                    value={nextUnlockDate}
+                    value={customUnlockDate}
+                    placeholder={ps.letterUnlockPlaceholder}
                     onChange={(e) => setCustomUnlockDate(e.target.value)}
                     className="w-full min-h-[38px] px-2.5 bg-paper-sheet border border-paper-rule rounded text-xs font-mono text-ink focus:outline-none focus:border-forest"
                   />
                 </div>
               </div>
               <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="font-mono text-forest tabular-nums">
-                  {lockDurationDays} {strings.sealedDaysLabel}
+                <span className={`font-mono tabular-nums ${isUnlockAfterWrite ? 'text-forest' : 'text-ink-muted'}`}>
+                  {isUnlockAfterWrite
+                    ? `${lockDurationDays} ${strings.sealedDaysLabel}`
+                    : ps.letterUnlockPlaceholder}
                 </span>
                 <div className="flex items-center gap-2 text-ink-muted">
                   {[1, 2, 5].map((yrs) => (

@@ -188,3 +188,77 @@ export function getDatesInRange(startKey: string, endKey: string): string[] {
   }
   return result;
 }
+
+export function getMonthName(monthIndex0: number, lang: LanguageCode = 'tr'): string {
+  const idx = ((monthIndex0 % 12) + 12) % 12;
+  if (lang === 'tr') return TURKISH_MONTHS[idx];
+  try {
+    return new Intl.DateTimeFormat(getIntlLocale(lang), { month: 'long' }).format(
+      new Date(2027, idx, 15, 12, 0, 0, 0)
+    );
+  } catch {
+    return TURKISH_MONTHS[idx];
+  }
+}
+
+export function formatMonthYear(dateKey: string, lang: LanguageCode = 'tr'): string {
+  const d = parseDateKey(dateKey);
+  if (lang === 'tr') return `${TURKISH_MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+  try {
+    return new Intl.DateTimeFormat(getIntlLocale(lang), { month: 'long', year: 'numeric' }).format(d);
+  } catch {
+    return `${TURKISH_MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+  }
+}
+
+export function shiftMonth(dateKey: string, deltaMonths: number): string {
+  const d = parseDateKey(dateKey);
+  const target = new Date(d.getFullYear(), d.getMonth() + deltaMonths, 1, 12, 0, 0, 0);
+  return formatDateKey(target);
+}
+
+export function getMonthGridDates(dateKey: string): { dateKey: string; inCurrentMonth: boolean }[] {
+  const d = parseDateKey(dateKey);
+  const year = d.getFullYear();
+  const month = d.getMonth();
+  const firstOfMonth = formatDateKey(new Date(year, month, 1, 12, 0, 0, 0));
+  const lastDay = new Date(year, month + 1, 0, 12, 0, 0, 0).getDate();
+  const lastOfMonth = formatDateKey(new Date(year, month, lastDay, 12, 0, 0, 0));
+  const gridStart = getWeekStartMonday(firstOfMonth);
+  const gridEndMonday = getWeekStartMonday(lastOfMonth);
+  const gridEnd = addDays(gridEndMonday, 6);
+
+  const cells: { dateKey: string; inCurrentMonth: boolean }[] = [];
+  let cursor = gridStart;
+  let guard = 0;
+  while (cursor <= gridEnd && guard < 42) {
+    const cur = parseDateKey(cursor);
+    cells.push({
+      dateKey: cursor,
+      inCurrentMonth: cur.getMonth() === month && cur.getFullYear() === year,
+    });
+    cursor = addDays(cursor, 1);
+    guard += 1;
+  }
+  return cells;
+}
+
+export function getYearMonths(year: number): { monthIndex: number; startKey: string }[] {
+  return Array.from({ length: 12 }, (_, monthIndex) => ({
+    monthIndex,
+    startKey: `${year}-${pad2(monthIndex + 1)}-01`,
+  }));
+}
+
+export function getYearWeeks(year: number): { weekNumber: number; startKey: string; endKey: string }[] {
+  const firstMonday = getWeekStartMonday(`${year}-01-01`);
+  return Array.from({ length: 52 }, (_, i) => {
+    const startKey = addDays(firstMonday, i * 7);
+    return {
+      weekNumber: i + 1,
+      startKey,
+      endKey: addDays(startKey, 6),
+    };
+  });
+}
+

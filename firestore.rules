@@ -103,6 +103,22 @@ service cloud.firestore {
         && days.hasOnly([0, 1, 2, 3, 4, 5, 6]);
     }
 
+    function isValidSubtasksList(items) {
+      return items is list
+        && items.size() <= 30
+        && (
+          items.size() == 0
+          || (
+            items[0] is map
+            && items[0].keys().hasAll(['id', 'title', 'completed'])
+            && items[0].keys().hasOnly(['id', 'title', 'completed'])
+            && isValidId(items[0].id)
+            && isValidString(items[0].title, 1, 80)
+            && items[0].completed is bool
+          )
+        );
+    }
+
     function isValidHabit(data, userId, habitId) {
       return data.keys().hasAll([
           'id', 'ownerId', 'title', 'description', 'category', 'timeOfDay',
@@ -113,7 +129,7 @@ service cloud.firestore {
           'id', 'ownerId', 'title', 'description', 'category', 'timeOfDay',
           'trackingType', 'targetValue', 'stepValue', 'unit',
           'frequencyDays', 'archived', 'order', 'reminderTime',
-          'inTrash', 'deletedDate', 'createdAt', 'updatedAt'
+          'inTrash', 'deletedDate', 'subtasks', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.id == habitId
@@ -140,6 +156,7 @@ service cloud.firestore {
         && (!('reminderTime' in data) || isValidReminderTime(data.reminderTime))
         && (!('inTrash' in data) || data.inTrash is bool)
         && (!('deletedDate' in data) || (data.deletedDate is string && isOptionalDateString(data.deletedDate)))
+        && (!('subtasks' in data) || isValidSubtasksList(data.subtasks))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -294,6 +311,39 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidPlannerBlock(data, userId, blockId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'durationMinutes', 'color',
+          'scope', 'dateKey', 'hour', 'completed', 'order', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'durationMinutes', 'color',
+          'scope', 'dateKey', 'hour', 'completed', 'order', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == blockId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidString(data.title, 1, 80)
+        && data.durationMinutes is int
+        && data.durationMinutes >= 5
+        && data.durationMinutes <= 480
+        && data.color in ['forest', 'lapis', 'amber', 'rust']
+        && data.scope in ['unplaced', 'day', 'week', 'month', 'yearMonth', 'yearWeek']
+        && data.dateKey is string
+        && isOptionalDateString(data.dateKey)
+        && data.hour is int
+        && data.hour >= -1
+        && data.hour <= 23
+        && data.completed is bool
+        && data.order is int
+        && data.order >= 0
+        && data.order <= 10000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Kullanıcı Profili ve Alt Koleksiyonları ---
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -349,6 +399,8 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly(['archived', 'updatedAt'])
             // Eylem 3: Çöp kutusuna taşı veya çöp kutusundan geri yükle
             || incoming().diff(existing()).affectedKeys().hasOnly(['inTrash', 'deletedDate', 'updatedAt'])
+            // Eylem 4: Alt konuları güncelle
+            || incoming().diff(existing()).affectedKeys().hasOnly(['subtasks', 'updatedAt'])
           );
 
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(habitId);
@@ -470,6 +522,34 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['openedDate']);
 
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(letterId);
+      }
+
+      // Takvim ve Zaman Blokları
+      match /plannerBlocks/{blockId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(blockId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(blockId)
+          && isValidPlannerBlock(incoming(), userId, blockId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(blockId)
+          && isValidPlannerBlock(incoming(), userId, blockId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'durationMinutes', 'color', 'scope',
+            'dateKey', 'hour', 'completed', 'order', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(blockId);
       }
     }
   }

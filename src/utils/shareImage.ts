@@ -6,8 +6,9 @@ export interface ReportCardInput {
   completionRate: number;
   totalCompleted?: number;
   totalScheduled?: number;
-  quote: string;
+  quote?: string;
   headline?: string;
+  minimal?: boolean;
   includedHabits?: ReviewIncludedHabit[];
   labels?: {
     summaryHeading?: string;
@@ -27,7 +28,7 @@ function wrapText(
   ctx: CanvasRenderingContext2D,
   text: string,
   maxWidth: number,
-  maxLines = 4
+  maxLines = 2
 ): string[] {
   const words = text.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return [];
@@ -42,7 +43,7 @@ function wrapText(
       lines.push(current);
       if (lines.length >= maxLines - 1) {
         const rest = words.slice(i).join(' ');
-        current = rest.length > 58 ? `${rest.slice(0, 55)}…` : rest;
+        current = rest.length > 52 ? `${rest.slice(0, 49)}…` : rest;
         break;
       }
       current = words[i];
@@ -53,15 +54,22 @@ function wrapText(
 }
 
 /**
- * Generates an editorial notebook-styled PNG report card completely client-side
- * showing exact completion ratio and (optionally) each item and how much was completed.
+ * Generates a clean, minimal notebook-styled PNG share card completely client-side.
+ * Completed/selected items sit front-and-center in the main body with zero clutter.
  */
 export async function renderReportCardPng(input: ReportCardInput): Promise<RenderedReportCard> {
   const width = 1080;
   const habitsToShow = (input.includedHabits ?? []).slice(0, 14);
-  const baseHeight = 820;
-  const habitsHeight = habitsToShow.length > 0 ? 116 + habitsToShow.length * 70 : 0;
-  const height = Math.min(2000, baseHeight + habitsHeight);
+  const hasQuote = !input.minimal && Boolean(input.quote && input.quote.trim().length > 0);
+  const pad = 56;
+  const innerPad = 60;
+
+  const headerHeight = 128;
+  const heroHeight = 200;
+  const itemsHeight = habitsToShow.length > 0 ? 58 + habitsToShow.length * 88 : 0;
+  const quoteHeight = hasQuote ? 110 : 0;
+  const footerHeight = 40;
+  const height = Math.max(480, Math.min(2000, pad * 2 + headerHeight + heroHeight + itemsHeight + quoteHeight + footerHeight));
 
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -71,66 +79,63 @@ export async function renderReportCardPng(input: ReportCardInput): Promise<Rende
     throw new Error('Could not initialize image canvas.');
   }
 
+  const rate = Math.max(0, Math.min(100, Math.round(input.completionRate)));
+  const accent = rate >= 100 ? '#D97706' : '#1B4332';
+
   // Warm paper background
   ctx.fillStyle = '#F6F2EA';
   ctx.fillRect(0, 0, width, height);
 
-  // Inner editorial sheet
-  const pad = 64;
+  // Inner sheet
   ctx.fillStyle = '#FFFDFA';
   ctx.fillRect(pad, pad, width - pad * 2, height - pad * 2);
   ctx.strokeStyle = '#DCD5C7';
-  ctx.lineWidth = 3;
+  ctx.lineWidth = 2;
   ctx.strokeRect(pad, pad, width - pad * 2, height - pad * 2);
 
-  // Forest top accent bar (amber when 100%)
-  const rate = Math.max(0, Math.min(100, Math.round(input.completionRate)));
-  ctx.fillStyle = rate >= 100 ? '#D97706' : '#1B4332';
-  ctx.fillRect(pad, pad, width - pad * 2, 10);
+  // Top accent line
+  ctx.fillStyle = accent;
+  ctx.fillRect(pad, pad, width - pad * 2, 8);
 
-  const left = pad + 64;
-  const innerWidth = width - left * 2;
-  let y = pad + 88;
+  const left = pad + innerPad;
+  const right = width - left;
+  const innerWidth = right - left;
+  let y = pad + 80;
 
-  // Brand wordmark
+  // Compact header: title + date
   ctx.fillStyle = '#1F1D1A';
-  ctx.font = '600 44px Georgia, "Times New Roman", serif';
+  ctx.font = '600 40px Georgia, "Times New Roman", serif';
   ctx.textBaseline = 'alphabetic';
+  ctx.textAlign = 'left';
   ctx.fillText('Ritim', left, y);
 
-  // Period / date on right
   ctx.fillStyle = '#665F54';
-  ctx.font = '500 24px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.font = '500 22px ui-monospace, SFMono-Regular, Menlo, monospace';
   ctx.textAlign = 'right';
-  ctx.fillText(input.dateLabel, width - left, y - 6);
+  ctx.fillText(input.dateLabel, right, y - 4);
   ctx.textAlign = 'left';
 
   y += 28;
-  ctx.strokeStyle = '#E9E3D8';
+  ctx.strokeStyle = '#EAE4D8';
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.moveTo(left, y);
-  ctx.lineTo(width - left, y);
+  ctx.lineTo(right, y);
   ctx.stroke();
 
-  y += 58;
-  ctx.fillStyle = '#665F54';
-  ctx.font = '500 24px ui-monospace, SFMono-Regular, Menlo, monospace';
-  ctx.fillText(input.title.toUpperCase(), left, y);
-
-  // Progress ring + big completion %
-  const ringCx = left + 128;
-  const ringCy = y + 175;
-  const ringR = 112;
+  // Clean Hero: compact ring + title + completion count
+  const ringR = 68;
+  const ringCx = left + ringR + 4;
+  const ringCy = y + 36 + ringR;
 
   ctx.strokeStyle = '#E9E3D8';
-  ctx.lineWidth = 20;
+  ctx.lineWidth = 14;
   ctx.beginPath();
   ctx.arc(ringCx, ringCy, ringR, 0, Math.PI * 2);
   ctx.stroke();
 
-  ctx.strokeStyle = rate >= 100 ? '#D97706' : '#1B4332';
-  ctx.lineWidth = 20;
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 14;
   ctx.lineCap = 'round';
   ctx.beginPath();
   ctx.arc(ringCx, ringCy, ringR, -Math.PI / 2, -Math.PI / 2 + (Math.PI * 2 * rate) / 100);
@@ -138,25 +143,23 @@ export async function renderReportCardPng(input: ReportCardInput): Promise<Rende
   ctx.lineCap = 'butt';
 
   ctx.fillStyle = '#1F1D1A';
-  ctx.font = '600 66px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.font = '600 36px ui-monospace, SFMono-Regular, Menlo, monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(`%${rate}`, ringCx, ringCy);
+  ctx.fillText(`%${rate}`, ringCx, ringCy + 2);
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
 
-  // Right of ring: headline & summary count
-  const rightX = left + 300;
-  const rightW = width - left - rightX;
-  let ry = y + 115;
-
-  const headingText = input.headline || input.labels?.summaryHeading || 'Tamamlanma özeti';
+  const heroTextX = ringCx + ringR + 44;
+  const heroTextW = right - heroTextX;
+  const titleText = input.minimal ? input.title : input.headline || input.title;
   ctx.fillStyle = '#1F1D1A';
-  ctx.font = '500 38px Georgia, "Times New Roman", serif';
-  const hlLines = wrapText(ctx, headingText, rightW, 3);
-  for (const line of hlLines) {
-    ctx.fillText(line, rightX, ry);
-    ry += 48;
+  ctx.font = '600 38px Georgia, "Times New Roman", serif';
+  const titleLines = wrapText(ctx, titleText, heroTextW, 2);
+  let ty = titleLines.length > 1 ? ringCy - 20 : ringCy - 4;
+  for (const line of titleLines) {
+    ctx.fillText(line, heroTextX, ty);
+    ty += 46;
   }
 
   if (
@@ -164,79 +167,81 @@ export async function renderReportCardPng(input: ReportCardInput): Promise<Rende
     typeof input.totalScheduled === 'number' &&
     input.totalScheduled > 0
   ) {
-    const suffix = input.labels?.recordsCompleted || 'kayıt tamamlandı';
+    const suffix = input.labels?.recordsCompleted || '';
     ctx.fillStyle = rate >= 100 ? '#B45309' : '#1B4332';
-    ctx.font = '500 26px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillText(`${input.totalCompleted} / ${input.totalScheduled} ${suffix}`, rightX, ry + 12);
+    ctx.font = '600 24px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillText(
+      suffix ? `${input.totalCompleted} / ${input.totalScheduled} ${suffix}` : `${input.totalCompleted} / ${input.totalScheduled}`,
+      heroTextX,
+      ty + 10
+    );
   }
 
-  y = ringCy + ringR + 80;
+  y = ringCy + ringR + 44;
 
-  // Quote block with left rule
-  ctx.font = 'italic 34px Georgia, "Times New Roman", serif';
-  const quoteLines = wrapText(ctx, `“${input.quote}”`, innerWidth - 44, 4);
-  const quoteHeight = Math.max(64, quoteLines.length * 48);
-
-  ctx.fillStyle = rate >= 100 ? '#D97706' : '#1B4332';
-  ctx.fillRect(left, y - 34, 6, quoteHeight);
-
-  ctx.fillStyle = '#3B3630';
-  let qy = y;
-  for (const line of quoteLines) {
-    ctx.fillText(line, left + 32, qy);
-    qy += 48;
-  }
-
-  y = qy + 30;
-
-  // Itemized completion breakdown
+  // MAIN AREA: Completed / Checked habits front and center
   if (habitsToShow.length > 0) {
-    ctx.strokeStyle = '#E9E3D8';
+    ctx.strokeStyle = '#EAE4D8';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(left, y);
-    ctx.lineTo(width - left, y);
+    ctx.lineTo(right, y);
     ctx.stroke();
 
-    y += 46;
-    ctx.fillStyle = '#665F54';
-    ctx.font = '500 22px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillText(input.labels?.itemsHeading || 'TAMAMLANANLAR', left, y);
     y += 42;
 
     for (const h of habitsToShow) {
       const hRate = Math.max(0, Math.min(100, Math.round(h.ratio)));
-      ctx.fillStyle = '#1F1D1A';
-      ctx.font = '500 26px system-ui, -apple-system, sans-serif';
-      const title = h.title.length > 32 ? `${h.title.slice(0, 30)}…` : h.title;
-      ctx.fillText(title, left, y);
+      const rowBg = hRate >= 100 ? '#FEF8EC' : '#F8F6F1';
+      const rowBorder = hRate >= 100 ? '#F3DCA6' : '#E7E1D5';
 
-      ctx.fillStyle = hRate >= 100 ? '#B45309' : '#4E483F';
-      ctx.font = '600 23px ui-monospace, SFMono-Regular, Menlo, monospace';
+      // Clean rounded-feel row box
+      ctx.fillStyle = rowBg;
+      ctx.fillRect(left, y - 34, innerWidth, 72);
+      ctx.strokeStyle = rowBorder;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(left, y - 34, innerWidth, 72);
+
+      // Left completion dot / check accent
+      ctx.fillStyle = hRate >= 100 ? '#D97706' : '#1B4332';
+      ctx.fillRect(left, y - 34, 6, 72);
+
+      // Title
+      ctx.fillStyle = '#1F1D1A';
+      ctx.font = '600 27px system-ui, -apple-system, sans-serif';
+      const itemTitle = h.title.length > 30 ? `${h.title.slice(0, 28)}…` : h.title;
+      ctx.fillText(itemTitle, left + 24, y + 6);
+
+      // Amount / % right aligned
+      ctx.fillStyle = hRate >= 100 ? '#B45309' : '#1B4332';
+      ctx.font = '600 24px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.textAlign = 'right';
-      ctx.fillText(`${h.loggedText} · %${hRate}`, width - left, y);
+      ctx.fillText(h.loggedText ? `${h.loggedText} · %${hRate}` : `%${hRate}`, right - 22, y + 6);
       ctx.textAlign = 'left';
 
-      // Progress bar
-      const barY = y + 14;
-      ctx.fillStyle = '#E9E3D8';
-      ctx.fillRect(left, barY, innerWidth, 10);
+      // Subtle progress bar along the bottom edge of the row
+      ctx.fillStyle = '#E5DFD2';
+      ctx.fillRect(left + 6, y + 32, innerWidth - 6, 6);
       ctx.fillStyle = hRate >= 100 ? '#D97706' : '#1B4332';
-      ctx.fillRect(left, barY, Math.round((innerWidth * hRate) / 100), 10);
+      ctx.fillRect(left + 6, y + 32, Math.round(((innerWidth - 6) * hRate) / 100), 6);
 
-      y += 70;
+      y += 88;
     }
   }
 
-  // Footer
-  ctx.fillStyle = '#8C8477';
-  ctx.font = '400 22px ui-monospace, SFMono-Regular, Menlo, monospace';
-  ctx.textAlign = 'center';
-  ctx.fillText(
-    input.labels?.footer || 'Ritim — Kişisel Alışkanlık Ajandası',
-    width / 2,
-    height - pad - 34
-  );
+  // Optional soft quote tucked subtly below the main items area (never in minimal celebration mode)
+  if (hasQuote && input.quote) {
+    y += 12;
+    ctx.font = 'italic 26px Georgia, "Times New Roman", serif';
+    ctx.fillStyle = '#5C564C';
+    ctx.textAlign = 'center';
+    const quoteLines = wrapText(ctx, `“${input.quote}”`, innerWidth - 40, 2);
+    for (const line of quoteLines) {
+      ctx.fillText(line, width / 2, y);
+      y += 34;
+    }
+    ctx.textAlign = 'left';
+  }
 
   const dataUrl = canvas.toDataURL('image/png');
   const blob = await new Promise<Blob>((resolve, reject) => {

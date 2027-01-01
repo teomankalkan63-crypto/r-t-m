@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import {
+  CalendarClock,
   CalendarDays,
   CheckSquare,
   FileText,
@@ -9,14 +10,17 @@ import {
   Settings,
 } from 'lucide-react';
 import type { TranslationStrings } from '../i18n';
+import type { LanguageCode } from '../types';
+import { getPlannerStrings } from '../utils/plannerI18n';
 
-export type ActiveTab = 'today' | 'matrix' | 'goals' | 'review' | 'letters';
+export type ActiveTab = 'today' | 'matrix' | 'planner' | 'goals' | 'review' | 'letters';
 
 interface TopBarProps {
   activeTab: ActiveTab;
   onTabChange: (tab: ActiveTab) => void;
   userName: string;
   userEmail?: string | null;
+  language: LanguageCode;
   strings: TranslationStrings;
   onOpenSettings: () => void;
   onSignOut: () => void;
@@ -27,15 +31,18 @@ export function TopBar({
   onTabChange,
   userName,
   userEmail,
+  language,
   strings,
   onOpenSettings,
   onSignOut,
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const ps = getPlannerStrings(language);
 
   const navItems: { id: ActiveTab; label: string; shortLabel: string; icon: typeof CheckSquare }[] = [
     { id: 'today', label: strings.navToday, shortLabel: strings.navToday, icon: CheckSquare },
+    { id: 'planner', label: ps.navPlanner, shortLabel: ps.navShortPlanner, icon: CalendarClock },
     { id: 'matrix', label: strings.navMatrix, shortLabel: strings.navMatrix, icon: CalendarDays },
     { id: 'goals', label: strings.navGoals, shortLabel: strings.navShortGoals, icon: InfinityIcon },
     { id: 'review', label: strings.navReview, shortLabel: strings.navShortReview, icon: FileText },
@@ -59,7 +66,7 @@ export function TopBar({
   return (
     <>
       <header className="sticky top-0 z-30 bg-paper/95 backdrop-blur-sm border-b border-paper-rule">
-        <div className="max-w-6xl mx-auto px-4 md:px-10 h-14 md:h-16 flex items-center justify-between gap-6">
+        <div className="max-w-6xl mx-auto px-4 md:px-10 h-14 md:h-16 flex items-center justify-between gap-4 md:gap-6">
           {/* Zone 1: Single-element Brand Wordmark */}
           <button
             type="button"
@@ -70,7 +77,7 @@ export function TopBar({
           </button>
 
           {/* Zone 2: Desktop concise text nav links */}
-          <nav aria-label="Ana bölümler" className="hidden md:flex items-center gap-7">
+          <nav aria-label="Ana bölümler" className="hidden md:flex items-center gap-6">
             {navItems.map((item) => {
               const active = activeTab === item.id;
               return (
@@ -87,7 +94,7 @@ export function TopBar({
                   {active ? (
                     <span
                       aria-hidden="true"
-                      className="absolute left-0 right-0 -bottom-[17px] h-[2px] bg-forest"
+                      className="absolute inset-x-0 -bottom-[17px] h-[2px] bg-forest"
                     />
                   ) : null}
                 </button>
@@ -117,7 +124,7 @@ export function TopBar({
             {menuOpen ? (
               <div
                 role="menu"
-                className="absolute right-0 mt-2 w-60 bg-paper-sheet border border-paper-rule rounded-md py-2 z-50"
+                className="absolute end-0 mt-2 w-60 max-w-[calc(100vw-2rem)] bg-paper-sheet border border-paper-rule rounded-md py-2 z-50 shadow-sm"
               >
                 <div className="px-4 py-2 border-b border-paper-rule-soft">
                   <p className="text-sm font-medium text-ink truncate">{userName}</p>
@@ -132,9 +139,9 @@ export function TopBar({
                     setMenuOpen(false);
                     onOpenSettings();
                   }}
-                  className="w-full px-4 py-2.5 text-left text-sm text-ink hover:bg-paper-soft flex items-center gap-2.5 transition-colors"
+                  className="w-full px-4 py-2.5 text-start text-sm text-ink hover:bg-paper-soft flex items-center gap-2.5 transition-colors"
                 >
-                  <Settings className="w-4 h-4 text-ink-muted" aria-hidden="true" />
+                  <Settings className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
                   <span>{strings.settings}</span>
                 </button>
                 <button
@@ -144,9 +151,9 @@ export function TopBar({
                     setMenuOpen(false);
                     onSignOut();
                   }}
-                  className="w-full px-4 py-2.5 text-left text-sm text-rust hover:bg-rust-tint flex items-center gap-2.5 transition-colors"
+                  className="w-full px-4 py-2.5 text-start text-sm text-rust hover:bg-rust-tint flex items-center gap-2.5 transition-colors"
                 >
-                  <LogOut className="w-4 h-4" aria-hidden="true" />
+                  <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>{strings.signOut}</span>
                 </button>
               </div>
@@ -158,7 +165,7 @@ export function TopBar({
       {/* Mobile fixed bottom tab bar */}
       <nav
         aria-label="Mobil bölümler"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-paper-sheet/95 backdrop-blur-sm border-t border-paper-rule grid grid-cols-5 h-16"
+        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-paper-sheet/95 backdrop-blur-sm border-t border-paper-rule grid grid-cols-6 h-16"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -169,12 +176,12 @@ export function TopBar({
               type="button"
               onClick={() => onTabChange(item.id)}
               aria-current={active ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center gap-1 min-h-[44px] transition-colors ${
+              className={`flex flex-col items-center justify-center gap-1 min-h-[44px] px-0.5 transition-colors ${
                 active ? 'text-forest font-semibold' : 'text-ink-muted'
               }`}
             >
               <Icon className="w-5 h-5" aria-hidden="true" />
-              <span className="text-[11px] whitespace-nowrap">{item.shortLabel}</span>
+              <span className="text-[10px] leading-none truncate max-w-full">{item.shortLabel}</span>
             </button>
           );
         })}

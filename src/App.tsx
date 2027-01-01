@@ -10,10 +10,12 @@ import {
   type User,
 } from 'firebase/auth';
 import { Sparkles } from 'lucide-react';
+import { CelebrationShareModal, type CelebrationPayload } from './components/CelebrationShareModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { GoalsView } from './components/GoalsView';
 import { HabitFormModal } from './components/HabitFormModal';
 import { LettersView } from './components/LettersView';
+import { PlannerView } from './components/PlannerView';
 import { SettingsModal } from './components/SettingsModal';
 import { TodayView } from './components/TodayView';
 import { TopBar, type ActiveTab } from './components/TopBar';
@@ -26,9 +28,11 @@ import {
   createFutureLetter,
   createGoal,
   createHabit,
+  createPlannerBlock,
   deleteFutureLetter,
   deleteGoal,
   deleteHabit,
+  deletePlannerBlock,
   deleteWeeklyReview,
   ensureUserProfile,
   markLetterOpened,
@@ -42,11 +46,14 @@ import {
   subscribeHabits,
   subscribeLetters,
   subscribeLogsInRange,
+  subscribePlannerBlocks,
   subscribeReflection,
   subscribeReviews,
   updateGoalCells,
   updateGoalMeta,
   updateHabitDetails,
+  updateHabitSubtasks,
+  updatePlannerBlock,
   upsertHabitLog,
 } from './lib/firestoreService';
 import {
@@ -58,13 +65,19 @@ import {
   type Habit,
   type HabitFormInput,
   type HabitLog,
+  type HabitSubtask,
+  type PlannerBlock,
+  type PlannerBlockColor,
+  type PlannerBlockInput,
+  type PlannerBlockScope,
+  type ReviewIncludedHabit,
   type ReviewPeriod,
   type SuggestedHabitTemplate,
   type UserSettings,
   type WeeklyReflection,
   type WeeklyReview,
 } from './types';
-import { addDays, getTodayKey, getWeekStartMonday, getYearRange } from './utils/dates';
+import { addDays, formatEditorialDate, getTodayKey, getWeekStartMonday, getYearRange } from './utils/dates';
 import { getGoalStats, percentToGoalStage } from './utils/goals';
 import {
   buildPeriodReviewPayload,
@@ -73,6 +86,8 @@ import {
   getLogForHabitDate,
   isHabitCompleted,
 } from './utils/habits';
+import { getCelebrationStrings } from './utils/celebrationI18n';
+import { getPlannerStrings } from './utils/plannerI18n';
 import {
   makeLogId,
   VALID_CLOCK_FORMATS,
@@ -151,6 +166,8 @@ function JournalApp() {
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const strings = useMemo(() => getStrings(settings.language), [settings.language]);
+  const plannerStrings = useMemo(() => getPlannerStrings(settings.language), [settings.language]);
+  const celebrationStrings = useMemo(() => getCelebrationStrings(settings.language), [settings.language]);
   const textDir = useMemo(() => getLanguageDir(settings.language), [settings.language]);
 
   const [habits, setHabits] = useState<Habit[]>([]);
@@ -159,9 +176,11 @@ function JournalApp() {
   const [reviews, setReviews] = useState<WeeklyReview[]>([]);
   const [goals, setGoals] = useState<Goal[]>([]);
   const [letters, setLetters] = useState<FutureLetter[]>([]);
+  const [plannerBlocks, setPlannerBlocks] = useState<PlannerBlock[]>([]);
   const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; tone: 'ok' | 'err' | 'celebrate' } | null>(null);
+  const [celebrationPayload, setCelebrationPayload] = useState<CelebrationPayload | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   const [reflectionSaving, setReflectionSaving] = useState(false);
@@ -296,6 +315,7 @@ function JournalApp() {
         setReviews([]);
         setGoals([]);
         setLetters([]);
+        setPlannerBlocks([]);
         setDataLoading(false);
       }
     });
@@ -376,12 +396,19 @@ function JournalApp() {
       (err) => console.error(err)
     );
 
+    const unsubPlannerBlocks = subscribePlannerBlocks(
+      uid,
+      (list) => setPlannerBlocks(list),
+      (err) => console.error(err)
+    );
+
     return () => {
       window.clearTimeout(loadTimer);
       unsubHabits();
       unsubReviews();
       unsubGoals();
       unsubLetters();
+      unsubPlannerBlocks();
     };
   }, [authReady, uid, showToast]);
 
@@ -621,6 +648,69 @@ function JournalApp() {
     }
   }
 
+  async function handleUpdateSubtasks(habit: Habit, subtasks: HabitSubtask[]) {
+    if (!uid) return;
+    const prevHabits = habits;
+    setHabits((prev) =>
+      prev.map((h) => (h.id === habit.id ? { ...h, subtasks } : h))
+    );
+    try {
+      await updateHabitSubtasks(uid, habit.id, subtasks);
+    } catch {
+      setHabits(prevHabits);
+      showToast('Alt konular güncellenemedi.', 'err');
+    }
+  }
+
+  async function handleCreatePlannerBlock(input: PlannerBlockInput) {
+    if (!uid) return;
+    try {
+      await createPlannerBlock(uid, input, plannerBlocks.length);
+      showToast(plannerStrings.blockSaved);
+    } catch {
+      showToast('Blok oluşturulamadı.', 'err');
+      throw new Error('create-block-failed');
+    }
+  }
+
+  async function handleUpdatePlannerBlock(
+    blockId: string,
+    updates: Partial<{
+      title: string;
+      durationMinutes: number;
+      color: PlannerBlockColor;
+      scope: PlannerBlockScope;
+      dateKey: string;
+      hour: number;
+      completed: boolean;
+    }>
+  ) {
+    if (!uid) return;
+    const prevBlocks = plannerBlocks;
+    setPlannerBlocks((prev) =>
+      prev.map((b) => (b.id === blockId ? { ...b, ...updates } : b))
+    );
+    try {
+      await updatePlannerBlock(uid, blockId, updates);
+    } catch {
+      setPlannerBlocks(prevBlocks);
+      showToast('Blok güncellenemedi.', 'err');
+    }
+  }
+
+  async function handleDeletePlannerBlock(blockId: string) {
+    if (!uid) return;
+    const prevBlocks = plannerBlocks;
+    setPlannerBlocks((prev) => prev.filter((b) => b.id !== blockId));
+    try {
+      await deletePlannerBlock(uid, blockId);
+      showToast(plannerStrings.blockDeleted);
+    } catch {
+      setPlannerBlocks(prevBlocks);
+      showToast('Blok silinemedi.', 'err');
+    }
+  }
+
   function handleChangeSettings(next: UserSettings) {
     setSettings(next);
     writeStoredSettings(next);
@@ -678,9 +768,31 @@ function JournalApp() {
     try {
       await updateGoalCells(uid, goal, nextCells);
       if (prevAvg < 100 && nextAvg === 100) {
-        showToast(strings.congratsGoalComplete, 'celebrate');
+        setCelebrationPayload({
+          title: celebrationStrings.goalCompleteTitle,
+          dateLabel: formatEditorialDate(selectedDate, settings.language),
+          completionRate: 100,
+          items: [
+            {
+              title: goal.title,
+              loggedText: goal.why,
+              ratio: 100,
+            },
+          ],
+        });
       } else if (slotCompletedNow) {
-        showToast(strings.congratsGoalSlotComplete, 'celebrate');
+        setCelebrationPayload({
+          title: celebrationStrings.goalSlotCompleteTitle,
+          dateLabel: formatEditorialDate(selectedDate, settings.language),
+          completionRate: 100,
+          items: [
+            {
+              title: goal.title,
+              loggedText: strings.goalStages[100],
+              ratio: 100,
+            },
+          ],
+        });
       }
     } catch {
       setGoals((prev) => prev.map((g) => (g.id === goal.id ? goal : g)));
@@ -796,11 +908,31 @@ function JournalApp() {
       const nextDaily = calculateDailySummary(activePool, nextLogs, dateKey);
 
       if (nextDaily.scheduledCount > 0 && prevDaily.ratePercent < 100 && nextDaily.ratePercent === 100) {
-        showToast(strings.congratsDayComplete, 'celebrate');
+        const dailyPayload = buildPeriodReviewPayload(
+          habits,
+          nextLogs,
+          'daily',
+          dateKey,
+          '',
+          todayKey,
+          undefined,
+          settings.language
+        );
+        const doneItems: ReviewIncludedHabit[] = dailyPayload.includedHabitSummaries.filter(
+          (item) => item.ratio > 0
+        );
+        setCelebrationPayload({
+          title: celebrationStrings.dailyCompleteTitle,
+          dateLabel: formatEditorialDate(dateKey, settings.language),
+          completionRate: 100,
+          totalCompleted: nextDaily.completedCount,
+          totalScheduled: nextDaily.scheduledCount,
+          items: doneItems,
+        });
         return;
       }
 
-      const linkedGoalCompletedNow = goals.some((goal) => {
+      const completedGoal = goals.find((goal) => {
         const ids = goal.habitIds ?? [];
         if (!ids.includes(habit.id)) return false;
         const linked = ids
@@ -820,14 +952,55 @@ function JournalApp() {
         return percentToGoalStage(prevPct) < 100 && percentToGoalStage(nextPct) === 100;
       });
 
-      if (linkedGoalCompletedNow) {
-        showToast(strings.congratsGoalSlotComplete, 'celebrate');
+      if (completedGoal) {
+        const linkedIds = completedGoal.habitIds ?? [];
+        const goalPayload = buildPeriodReviewPayload(
+          habits,
+          nextLogs,
+          'daily',
+          dateKey,
+          '',
+          todayKey,
+          linkedIds,
+          settings.language
+        );
+        setCelebrationPayload({
+          title: celebrationStrings.goalSlotCompleteTitle,
+          dateLabel: formatEditorialDate(dateKey, settings.language),
+          completionRate: 100,
+          items: goalPayload.includedHabitSummaries,
+        });
         return;
       }
 
-      showToast(strings.congratsHabitDone, 'celebrate');
+      const singlePayload = buildPeriodReviewPayload(
+        habits,
+        nextLogs,
+        'daily',
+        dateKey,
+        '',
+        todayKey,
+        [habit.id],
+        settings.language
+      );
+      setCelebrationPayload({
+        title: strings.congratsHabitDone,
+        dateLabel: formatEditorialDate(dateKey, settings.language),
+        completionRate: nextDaily.ratePercent,
+        totalCompleted: nextDaily.completedCount,
+        totalScheduled: nextDaily.scheduledCount,
+        items: singlePayload.includedHabitSummaries,
+      });
     },
-    [goals, habits, showToast, strings.congratsDayComplete, strings.congratsGoalSlotComplete, strings.congratsHabitDone]
+    [
+      celebrationStrings.dailyCompleteTitle,
+      celebrationStrings.goalSlotCompleteTitle,
+      goals,
+      habits,
+      settings.language,
+      strings.congratsHabitDone,
+      todayKey,
+    ]
   );
 
   async function handleToggleBoolean(habit: Habit, dateKey: string) {
@@ -1038,6 +1211,7 @@ function JournalApp() {
         onTabChange={setActiveTab}
         userName={displayName}
         userEmail={user.email}
+        language={settings.language}
         strings={strings}
         onOpenSettings={() => setSettingsOpen(true)}
         onSignOut={handleSignOut}
@@ -1089,8 +1263,23 @@ function JournalApp() {
             onTrashHabit={handleTrashHabit}
             onRestoreFromTrash={handleRestoreFromTrash}
             onDeletePermanent={handleDeletePermanent}
+            onUpdateSubtasks={handleUpdateSubtasks}
             onSeedTemplates={handleSeedTemplates}
             onSaveReflection={handleSaveReflection}
+          />
+        ) : activeTab === 'planner' ? (
+          <PlannerView
+            blocks={plannerBlocks}
+            selectedDate={selectedDate}
+            todayKey={todayKey}
+            clockFormat={settings.clockFormat}
+            language={settings.language}
+            strings={strings}
+            onChangeDate={setSelectedDate}
+            onCreateBlock={handleCreatePlannerBlock}
+            onUpdateBlock={handleUpdatePlannerBlock}
+            onDeleteBlock={handleDeletePlannerBlock}
+            onNotify={showToast}
           />
         ) : activeTab === 'matrix' ? (
           <WeeklyMatrixView
@@ -1174,6 +1363,14 @@ function JournalApp() {
         strings={strings}
         onClose={() => setSettingsOpen(false)}
         onChange={handleChangeSettings}
+      />
+
+      <CelebrationShareModal
+        payload={celebrationPayload}
+        language={settings.language}
+        closeLabel={strings.close}
+        onClose={() => setCelebrationPayload(null)}
+        onFeedback={showToast}
       />
 
       {toast ? (

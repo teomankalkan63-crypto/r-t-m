@@ -133,6 +133,10 @@
           "maxLength": 10,
           "description": "Çöp kutusuna taşındığı YYYY-MM-DD tarihi."
         },
+        "subtasks": {
+          "type": "array",
+          "description": "Alışkanlık alt başlıkları / adımları (en fazla 30)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -418,6 +422,78 @@
         }
       },
       "required": ["id", "ownerId", "title", "content", "createdDate", "unlockDate", "createdAt"]
+    },
+    "PlannerBlock": {
+      "title": "PlannerBlock",
+      "description": "Günlük, haftalık, aylık ve yıllık takvimlere sürüklenebilen zaman blokları.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "durationMinutes": {
+          "type": "integer",
+          "description": "Blok süresi (dakika, 5–480)."
+        },
+        "color": {
+          "type": "string",
+          "enum": ["forest", "lapis", "amber", "rust"]
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["unplaced", "day", "week", "month", "yearMonth", "yearWeek"]
+        },
+        "dateKey": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "hour": {
+          "type": "integer",
+          "description": "-1 (saatsiz) veya 0–23 saat dilimi."
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "order": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "durationMinutes",
+        "color",
+        "scope",
+        "dateKey",
+        "hour",
+        "completed",
+        "order",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -427,7 +503,7 @@
     },
     "/users/{userId}/habits/{habitId}": {
       "schema": { "$ref": "#/entities/Habit" },
-      "description": "Kullanıcıya ait alışkanlık tanımları (isteğe bağlı saat ve çöp kutusu durumu dahil)."
+      "description": "Kullanıcıya ait alışkanlık tanımları (isteğe bağlı saat, alt konular ve çöp kutusu durumu dahil)."
     },
     "/users/{userId}/logs/{logId}": {
       "schema": { "$ref": "#/entities/HabitLog" },
@@ -447,7 +523,11 @@
     },
     "/users/{userId}/letters/{letterId}": {
       "schema": { "$ref": "#/entities/FutureLetter" },
-      "description": "1 yıl sonra açılacak geleceğe mektuplar."
+      "description": "Seçilen tarihte açılacak geleceğe mektuplar."
+    },
+    "/users/{userId}/plannerBlocks/{blockId}": {
+      "schema": { "$ref": "#/entities/PlannerBlock" },
+      "description": "Takvim ve blok planlayıcı öğeleri."
     }
   }
 }

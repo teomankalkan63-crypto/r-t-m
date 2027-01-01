@@ -6,6 +6,8 @@ import {
   ChevronRight,
   Clock,
   ExternalLink,
+  Flame,
+  ListPlus,
   Minus,
   Music,
   Pause,
@@ -16,6 +18,7 @@ import {
   Shuffle,
   Trash2,
   Unlink,
+  X,
 } from 'lucide-react';
 import type { TranslationStrings } from '../i18n';
 import type {
@@ -23,6 +26,7 @@ import type {
   GoalStage,
   Habit,
   HabitLog,
+  HabitSubtask,
   SuggestedHabitTemplate,
   UserSettings,
 } from '../types';
@@ -57,6 +61,8 @@ import {
 } from '../utils/habits';
 import { fetchSongPreview, getSongSearchUrl, pickSongForDate, type SongPreview } from '../utils/music';
 import { getIntlLocale } from '../utils/dates';
+import { getCelebrationStrings } from '../utils/celebrationI18n';
+import { getPlannerStrings } from '../utils/plannerI18n';
 import { formatReminderTime, LIMITS, parseNumericDraft } from '../utils/validation';
 import { SunMoonGlyph } from './SunMoonGlyph';
 
@@ -82,6 +88,7 @@ interface TodayViewProps {
   onTrashHabit: (habit: Habit) => void;
   onRestoreFromTrash: (habit: Habit) => void;
   onDeletePermanent: (habit: Habit) => void;
+  onUpdateSubtasks: (habit: Habit, subtasks: HabitSubtask[]) => Promise<void>;
   onSeedTemplates: (templates: SuggestedHabitTemplate[]) => Promise<void>;
   onSaveReflection: (note: string) => void;
 }
@@ -114,16 +121,93 @@ export function TodayView({
   onTrashHabit,
   onRestoreFromTrash,
   onDeletePermanent,
+  onUpdateSubtasks,
   onSeedTemplates,
   onSaveReflection,
 }: TodayViewProps) {
+  const ps = getPlannerStrings(settings.language);
+  const cs = getCelebrationStrings(settings.language);
   const [filter, setFilter] = useState<TodayListFilter>('scheduled');
   const [seeding, setSeeding] = useState(false);
   const [draftNote, setDraftNote] = useState(reflectionNote);
   const [editingNumericHabitId, setEditingNumericHabitId] = useState<string | null>(null);
   const [numericDraft, setNumericDraft] = useState('');
   const [deleteDialogHabit, setDeleteDialogHabit] = useState<{ habit: Habit; permanent: boolean } | null>(null);
+  const [actionMenuHabit, setActionMenuHabit] = useState<Habit | null>(null);
+  const [subtopicInputHabitId, setSubtopicInputHabitId] = useState<string | null>(null);
+  const [subtopicDraft, setSubtopicDraft] = useState('');
   const [songOffset, setSongOffset] = useState(0);
+  const [editingDate, setEditingDate] = useState(false);
+  const [dateDraft, setDateDraft] = useState('');
+  const stripScrollRef = useRef<HTMLDivElement | null>(null);
+
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  function clearLongPress() {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartRef.current = null;
+  }
+
+  function startLongPress(habit: Habit, clientX: number, clientY: number) {
+    clearLongPress();
+    longPressStartRef.current = { x: clientX, y: clientY };
+    longPressTimerRef.current = window.setTimeout(() => {
+      if (typeof window !== 'undefined') {
+        window.getSelection()?.removeAllRanges();
+      }
+      setActionMenuHabit(habit);
+      longPressTimerRef.current = null;
+      if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+        try {
+          navigator.vibrate(25);
+        } catch {
+          // Ignore haptics errors
+        }
+      }
+    }, 450);
+  }
+
+  function moveLongPress(clientX: number, clientY: number) {
+    const start = longPressStartRef.current;
+    if (!start) return;
+    if (Math.hypot(clientX - start.x, clientY - start.y) > 10) {
+      clearLongPress();
+    }
+  }
+
+  async function handleAddSubtask(habit: Habit) {
+    const title = subtopicDraft.trim();
+    if (!title) return;
+    const current = habit.subtasks ?? [];
+    if (current.length >= LIMITS.SUBTASK_MAX) return;
+    const next: HabitSubtask[] = [
+      ...current,
+      {
+        id: `st_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        title: title.slice(0, LIMITS.SUBTASK_TITLE_MAX),
+        completed: false,
+      },
+    ];
+    setSubtopicDraft('');
+    setSubtopicInputHabitId(null);
+    await onUpdateSubtasks(habit, next);
+  }
+
+  async function handleToggleSubtask(habit: Habit, subtaskId: string) {
+    const next = (habit.subtasks ?? []).map((st) =>
+      st.id === subtaskId ? { ...st, completed: !st.completed } : st
+    );
+    await onUpdateSubtasks(habit, next);
+  }
+
+  async function handleDeleteSubtask(habit: Habit, subtaskId: string) {
+    const next = (habit.subtasks ?? []).filter((st) => st.id !== subtaskId);
+    await onUpdateSubtasks(habit, next);
+  }
 
   // In-app streaming music preview state
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -185,6 +269,71 @@ export function TodayView({
 
   const weekStart = getWeekStartMonday(selectedDate);
   const weekDates = getWeekDates(weekStart);
+  const prevWeekDates = getWeekDates(addDays(weekStart, -7));
+  const nextWeekDates = getWeekDates(addDays(weekStart, 7));
+  const scrollableDays = [...prevWeekDates, ...weekDates, ...nextWeekDates];
+
+  useEffect(() => {
+    const el = stripScrollRef.current;
+    if (!el) return;
+    // Scroll to the center week (middle 1/3) cleanly in both LTR and RTL
+    const isRtl = typeof window !== 'undefined' && window.getComputedStyle(el).direction === 'rtl';
+    el.scrollLeft = (isRtl ? -1 : 1) * (el.scrollWidth / 3);
+  }, [weekStart]);
+
+  function openDateKeyboardEditor() {
+    const [y, m, d] = selectedDate.split('-');
+    setDateDraft(`${d}.${m}.${y}`);
+    setEditingDate(true);
+  }
+
+  function commitDateKeyboardEditor() {
+    setEditingDate(false);
+    const raw = dateDraft.trim();
+    if (!raw) return;
+
+    // Accept single day number (1-31) to jump within the active month
+    if (/^\d{1,2}$/.test(raw)) {
+      const dayNum = Number(raw);
+      const [yStr, mStr] = selectedDate.split('-');
+      const y = Number(yStr);
+      const m = Number(mStr);
+      const maxDay = new Date(y, m, 0).getDate();
+      if (dayNum >= 1 && dayNum <= maxDay) {
+        onSelectDate(`${yStr}-${mStr}-${String(dayNum).padStart(2, '0')}`);
+      }
+      return;
+    }
+
+    // Accept DD.MM.YYYY / DD/MM/YYYY / DD-MM-YYYY
+    const dmy = raw.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+    if (dmy) {
+      const day = Number(dmy[1]);
+      const month = Number(dmy[2]);
+      const year = Number(dmy[3]);
+      if (month >= 1 && month <= 12) {
+        const maxDay = new Date(year, month, 0).getDate();
+        if (day >= 1 && day <= maxDay) {
+          onSelectDate(`${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
+        }
+      }
+      return;
+    }
+
+    // Accept YYYY-MM-DD
+    const iso = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (iso) {
+      const year = Number(iso[1]);
+      const month = Number(iso[2]);
+      const day = Number(iso[3]);
+      if (month >= 1 && month <= 12) {
+        const maxDay = new Date(year, month, 0).getDate();
+        if (day >= 1 && day <= maxDay) {
+          onSelectDate(raw);
+        }
+      }
+    }
+  }
 
   const trashHabits = habits.filter((h) => Boolean(h.inTrash));
   const nonTrashHabits = habits.filter((h) => !h.inTrash);
@@ -215,9 +364,23 @@ export function TodayView({
     return Math.max(max, s);
   }, 0);
 
+  const completedTodayWithStreak = activeHabits
+    .filter((h) => isHabitCompleted(h, getLogForHabitDate(logsMap, h.id, selectedDate)))
+    .map((h) => ({
+      habit: h,
+      streak: Math.max(1, calculateCurrentStreak(h, logsMap, selectedDate)),
+    }));
+
+  const streakHeaderText =
+    completedTodayWithStreak.length === 1
+      ? `${completedTodayWithStreak[0].habit.title} · ${completedTodayWithStreak[0].streak} ${cs.dayStreakSuffix}`
+      : completedTodayWithStreak.length >= 2
+      ? `${Math.max(...completedTodayWithStreak.map((x) => x.streak))} ${cs.dayStreakSuffix}`
+      : null;
+
   const pinnedGoals = goals.filter((g) => Boolean(g.showOnHome));
 
-  const ringRadius = 38;
+  const ringRadius = 32;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const ringOffset = ringCircumference * (1 - dailySummary.ratePercent / 100);
 
@@ -260,10 +423,33 @@ export function TodayView({
             {selectedDate === todayKey ? ` · ${strings.navToday}` : ''}
           </p>
           <div className="flex items-center gap-3 flex-wrap">
-            <h1 className="font-display text-3xl md:text-4xl font-medium tracking-tight text-ink">
-              {formatEditorialDate(selectedDate, settings.language)}
-            </h1>
-            <div className="flex items-center gap-1 ml-1">
+            {editingDate ? (
+              <input
+                type="text"
+                inputMode="numeric"
+                autoFocus
+                value={dateDraft}
+                placeholder={cs.dateJumpHint}
+                aria-label={cs.dateJumpHint}
+                onChange={(e) => setDateDraft(e.target.value.replace(/[^0-9./-]/g, ''))}
+                onBlur={commitDateKeyboardEditor}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') commitDateKeyboardEditor();
+                  if (e.key === 'Escape') setEditingDate(false);
+                }}
+                className="w-44 h-10 px-3 font-mono text-base bg-paper border border-forest rounded-md text-ink focus:outline-none"
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={openDateKeyboardEditor}
+                title={cs.dateJumpHint}
+                className="text-start font-display text-3xl md:text-4xl font-medium tracking-tight text-ink hover:text-forest transition-colors"
+              >
+                {formatEditorialDate(selectedDate, settings.language)}
+              </button>
+            )}
+            <div className="flex items-center gap-1 ms-1">
               <button
                 type="button"
                 aria-label={strings.prevDay}
@@ -284,7 +470,7 @@ export function TodayView({
                 <button
                   type="button"
                   onClick={() => onSelectDate(todayKey)}
-                  className="ml-1 px-2.5 min-h-[36px] text-xs text-forest hover:underline underline-offset-4 whitespace-nowrap"
+                  className="ms-1 px-2.5 min-h-[36px] text-xs text-forest hover:underline underline-offset-4 whitespace-nowrap"
                 >
                   {strings.backToToday}
                 </button>
@@ -303,13 +489,14 @@ export function TodayView({
         </button>
       </div>
 
-      {/* Horizontal 7-day planner strip */}
+      {/* Swipeable horizontal week strip (scroll left/right across weeks; tap selected day to edit with keyboard) */}
       <div
+        ref={stripScrollRef}
         role="group"
         aria-label={strings.thisWeek}
-        className="grid grid-cols-7 gap-1.5 sm:gap-2 py-5 border-b border-paper-rule-soft"
+        className="flex gap-1.5 sm:gap-2 overflow-x-auto snap-x snap-mandatory py-5 border-b border-paper-rule-soft [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        {weekDates.map((d) => {
+        {scrollableDays.map((d) => {
           const isSelected = d === selectedDate;
           const isToday = d === todayKey;
           const summary = calculateDailySummary(activeHabits, logsMap, d);
@@ -317,9 +504,12 @@ export function TodayView({
             <button
               key={d}
               type="button"
-              onClick={() => onSelectDate(d)}
+              onClick={() => {
+                if (isSelected) openDateKeyboardEditor();
+                else onSelectDate(d);
+              }}
               aria-pressed={isSelected}
-              className={`min-h-[60px] px-1 py-2 rounded-md border flex flex-col items-center justify-center gap-1 transition-colors ${
+              className={`shrink-0 snap-start w-[calc((100%-36px)/7)] sm:w-[calc((100%-48px)/7)] min-w-[44px] min-h-[60px] px-1 py-2 rounded-md border flex flex-col items-center justify-center gap-1 transition-colors ${
                 isSelected
                   ? 'bg-ink text-paper border-ink'
                   : isToday
@@ -330,7 +520,9 @@ export function TodayView({
               <span className={`text-[11px] ${isSelected ? 'text-paper/80' : 'text-ink-muted'}`}>
                 {getShortDayLabel(d, settings.language)}
               </span>
-              <span className="font-mono text-sm font-medium tabular-nums">{getDayNumber(d)}</span>
+              <span className="font-mono text-sm font-medium tabular-nums">
+                {getDayNumber(d)}
+              </span>
               <span
                 className={`w-6 h-[2px] rounded-full ${
                   isSelected ? 'bg-paper/25' : 'bg-paper-rule-soft'
@@ -492,11 +684,18 @@ export function TodayView({
               ) : null}
             </div>
           ) : (
-            <div className="space-y-8">
+            <div>
+              {streakHeaderText ? (
+                <div className="flex items-center gap-1.5 text-xs font-mono text-forest mb-1.5">
+                  <Flame className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{streakHeaderText}</span>
+                </div>
+              ) : null}
+              <div className="space-y-5">
               {grouped.map((group) => (
                 <div key={group.slot}>
                   {/* Removed "· X kayıt" count beside time-of-day title per user request */}
-                  <h2 className="text-xs font-mono text-ink-muted pb-2 border-b border-paper-rule">
+                  <h2 className="text-xs font-mono text-ink-muted pb-1.5 border-b border-paper-rule">
                     {strings.timeOfDay[group.slot]}
                   </h2>
 
@@ -506,15 +705,34 @@ export function TodayView({
                       const completed = isHabitCompleted(habit, log);
                       const ratio = getHabitCompletionRatio(habit, log);
                       const currentVal = log?.value ?? 0;
-                      const streak = calculateCurrentStreak(habit, logsMap, todayKey);
                       const scheduledToday = isHabitScheduledOnDate(habit, selectedDate);
                       const isEditingNum = editingNumericHabitId === habit.id;
                       const timeLabel = formatReminderTime(habit.reminderTime, settings.clockFormat);
+                      const subtasks = habit.subtasks ?? [];
+                      const isAddingSubtopic = subtopicInputHabitId === habit.id;
 
                       return (
                         <li
                           key={habit.id}
-                          className="group py-4 flex flex-col gap-2.5 transition-colors"
+                          onPointerDown={(e) => {
+                            const target = e.target as HTMLElement;
+                            if (target.closest('button, input, textarea, a')) return;
+                            startLongPress(habit, e.clientX, e.clientY);
+                          }}
+                          onPointerMove={(e) => moveLongPress(e.clientX, e.clientY)}
+                          onPointerUp={clearLongPress}
+                          onPointerCancel={clearLongPress}
+                          onPointerLeave={clearLongPress}
+                          onDragStart={(e) => e.preventDefault()}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            clearLongPress();
+                            if (typeof window !== 'undefined') {
+                              window.getSelection()?.removeAllRanges();
+                            }
+                            setActionMenuHabit(habit);
+                          }}
+                          className="group py-4 flex flex-col gap-2.5 transition-colors select-none [-webkit-touch-callout:none] [-webkit-user-select:none] touch-manipulation"
                         >
                           <div className="flex items-start justify-between gap-4">
                             <div className="flex items-start gap-3.5 min-w-0 flex-1">
@@ -583,14 +801,6 @@ export function TodayView({
                                       <span className="inline-flex items-center gap-1 font-mono tabular-nums text-lapis">
                                         <Clock className="w-3 h-3" aria-hidden="true" />
                                         {timeLabel}
-                                      </span>
-                                    </>
-                                  ) : null}
-                                  {!habit.archived && streak > 0 ? (
-                                    <>
-                                      <span aria-hidden="true">·</span>
-                                      <span className="font-mono text-forest tabular-nums">
-                                        {streak} {strings.streakDays}
                                       </span>
                                     </>
                                   ) : null}
@@ -679,51 +889,99 @@ export function TodayView({
                                   </button>
                                 </div>
                               ) : null}
-
-                              <div className="flex items-center gap-1 opacity-100 md:opacity-70 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
-                                <button
-                                  type="button"
-                                  onClick={() => onEditHabit(habit)}
-                                  aria-label={`Düzenle: ${habit.title}`}
-                                  className="w-8 h-8 inline-flex items-center justify-center rounded text-ink-muted hover:text-ink hover:bg-paper-soft transition-colors"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => onToggleArchive(habit)}
-                                  aria-label={
-                                    habit.archived
-                                      ? `Geri yükle: ${habit.title}`
-                                      : `Arşivle: ${habit.title}`
-                                  }
-                                  className="w-8 h-8 inline-flex items-center justify-center rounded text-ink-muted hover:text-ink hover:bg-paper-soft transition-colors"
-                                >
-                                  {habit.archived ? (
-                                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                                  ) : (
-                                    <Archive className="w-3.5 h-3.5" aria-hidden="true" />
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setDeleteDialogHabit({
-                                      habit,
-                                      permanent: !settings.trashEnabled,
-                                    })
-                                  }
-                                  aria-label={`Sil: ${habit.title}`}
-                                  className="w-8 h-8 inline-flex items-center justify-center rounded text-ink-muted hover:text-rust hover:bg-rust-tint transition-colors"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                                </button>
-                              </div>
                             </div>
                           </div>
 
+                          {/* Subtopics indented under the main heading */}
+                          {subtasks.length > 0 || isAddingSubtopic ? (
+                            <div className="ms-[58px] space-y-1.5 pt-0.5">
+                              {subtasks.map((st) => (
+                                <div
+                                  key={st.id}
+                                  className="flex items-center justify-between gap-2 group/st"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleToggleSubtask(habit, st.id)}
+                                    className="flex items-center gap-2 text-start min-w-0 flex-1 py-0.5"
+                                  >
+                                    <span
+                                      className={`w-4 h-4 rounded border shrink-0 flex items-center justify-center transition-colors ${
+                                        st.completed
+                                          ? 'bg-forest border-forest text-white'
+                                          : 'bg-paper border-paper-rule text-transparent hover:border-forest'
+                                      }`}
+                                    >
+                                      <Check className="w-2.5 h-2.5" strokeWidth={3} aria-hidden="true" />
+                                    </span>
+                                    <span
+                                      className={`text-xs leading-snug truncate ${
+                                        st.completed
+                                          ? 'line-through text-ink-muted'
+                                          : 'text-ink-secondary'
+                                      }`}
+                                    >
+                                      {st.title}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleDeleteSubtask(habit, st.id)}
+                                    aria-label={`${ps.deleteSubtopic}: ${st.title}`}
+                                    className="w-6 h-6 inline-flex items-center justify-center rounded text-ink-muted/70 hover:text-rust hover:bg-rust-tint transition-colors shrink-0"
+                                  >
+                                    <X className="w-3 h-3" aria-hidden="true" />
+                                  </button>
+                                </div>
+                              ))}
+
+                              {isAddingSubtopic ? (
+                                <form
+                                  onSubmit={(e) => {
+                                    e.preventDefault();
+                                    void handleAddSubtask(habit);
+                                  }}
+                                  className="flex items-center gap-1.5 pt-1"
+                                >
+                                  <input
+                                    type="text"
+                                    autoFocus
+                                    maxLength={LIMITS.SUBTASK_TITLE_MAX}
+                                    value={subtopicDraft}
+                                    onChange={(e) => setSubtopicDraft(e.target.value)}
+                                    placeholder={ps.subtopicPlaceholder}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Escape') {
+                                        setSubtopicInputHabitId(null);
+                                        setSubtopicDraft('');
+                                      }
+                                    }}
+                                    className="flex-1 min-w-0 h-8 px-2.5 text-xs bg-paper border border-forest rounded-md text-ink focus:outline-none"
+                                  />
+                                  <button
+                                    type="submit"
+                                    className="h-8 px-3 text-xs font-medium bg-forest text-white rounded-md hover:bg-forest-hover shrink-0"
+                                  >
+                                    {strings.add}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={strings.cancel}
+                                    onClick={() => {
+                                      setSubtopicInputHabitId(null);
+                                      setSubtopicDraft('');
+                                    }}
+                                    className="w-8 h-8 inline-flex items-center justify-center rounded-md border border-paper-rule text-ink-muted hover:text-ink shrink-0"
+                                  >
+                                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                                  </button>
+                                </form>
+                              ) : null}
+                            </div>
+                          ) : null}
+
                           {habit.trackingType === 'numeric' && !habit.archived ? (
-                            <div className="ml-[58px] h-[3px] bg-paper-rule-soft overflow-hidden">
+                            <div className="ms-[58px] h-[3px] bg-paper-rule-soft overflow-hidden">
                               <div
                                 className={`h-full transition-all duration-200 ${
                                   completed ? 'bg-forest' : 'bg-lapis'
@@ -738,6 +996,7 @@ export function TodayView({
                   </ul>
                 </div>
               ))}
+              </div>
             </div>
           )}
         </section>
@@ -885,16 +1144,16 @@ export function TodayView({
             </div>
           ) : null}
 
-          <div className="bg-paper-sheet border border-paper-rule p-6">
-            <p className="text-xs font-mono text-ink-muted mb-5">{strings.todaySummary}</p>
+          <div className="bg-paper-sheet border border-paper-rule p-5">
+            <p className="text-xs font-mono text-ink-muted mb-3">{strings.todaySummary}</p>
 
-            <div className="flex items-center gap-5 pb-6 border-b border-paper-rule-soft">
-              <div className="relative w-24 h-24 shrink-0">
-                <svg className="w-24 h-24 -rotate-90" viewBox="0 0 96 96" aria-hidden="true">
-                  <circle cx="48" cy="48" r={ringRadius} fill="none" stroke="var(--color-paper-rule-soft)" strokeWidth="6" />
+            <div className="flex items-center gap-4 pb-3.5 border-b border-paper-rule-soft">
+              <div className="relative w-20 h-20 shrink-0">
+                <svg className="w-20 h-20 -rotate-90" viewBox="0 0 80 80" aria-hidden="true">
+                  <circle cx="40" cy="40" r={ringRadius} fill="none" stroke="var(--color-paper-rule-soft)" strokeWidth="6" />
                   <circle
-                    cx="48"
-                    cy="48"
+                    cx="40"
+                    cy="40"
                     r={ringRadius}
                     fill="none"
                     stroke="var(--color-forest)"
@@ -906,17 +1165,17 @@ export function TodayView({
                   />
                 </svg>
                 <div className="absolute inset-0 flex items-center justify-center">
-                  <span className="font-mono text-xl font-medium text-ink tabular-nums">
+                  <span className="font-mono text-lg font-medium text-ink tabular-nums">
                     %{dailySummary.ratePercent}
                   </span>
                 </div>
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-0.5 min-w-0">
                 <p className="text-sm font-medium text-ink tabular-nums">
                   {dailySummary.completedCount} / {dailySummary.scheduledCount}
                 </p>
-                <p className="text-xs text-ink-muted leading-relaxed">
+                <p className="text-xs text-ink-muted leading-snug">
                   {dailySummary.scheduledCount === 0
                     ? strings.noScheduledToday
                     : dailySummary.ratePercent === 100
@@ -926,18 +1185,18 @@ export function TodayView({
               </div>
             </div>
 
-            <dl className="grid grid-cols-2 gap-4 pt-5">
+            <dl className="grid grid-cols-2 gap-3 pt-3.5">
               <div>
-                <dt className="text-xs text-ink-muted">{strings.activeHabits}</dt>
-                <dd className="font-mono text-2xl text-ink mt-1 tabular-nums">
+                <dt className="text-[11px] text-ink-muted">{strings.activeHabits}</dt>
+                <dd className="font-mono text-xl text-ink mt-0.5 tabular-nums">
                   {activeHabits.length}
                 </dd>
               </div>
               <div>
-                <dt className="text-xs text-ink-muted">{strings.longestStreak}</dt>
-                <dd className="font-mono text-2xl text-forest mt-1 tabular-nums">
+                <dt className="text-[11px] text-ink-muted">{strings.longestStreak}</dt>
+                <dd className="font-mono text-xl text-forest mt-0.5 tabular-nums">
                   {bestStreak}
-                  <span className="text-xs font-sans text-ink-muted ml-1">{strings.dayUnit}</span>
+                  <span className="text-xs font-sans text-ink-muted ms-1">{strings.dayUnit}</span>
                 </dd>
               </div>
             </dl>
@@ -1146,6 +1405,106 @@ export function TodayView({
           </div>
         </div>
       ) : null}
+
+    {/* Long-press habit action sheet */}
+    {actionMenuHabit ? (
+      <div
+        className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="habit-action-sheet-title"
+        onClick={() => setActionMenuHabit(null)}
+      >
+        <div
+          className="w-full max-w-sm bg-paper-sheet border border-paper-rule rounded-xl p-5 space-y-4"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-start justify-between gap-3 pb-3 border-b border-paper-rule-soft">
+            <div className="min-w-0">
+              <p className="text-[11px] font-mono text-ink-muted">{ps.habitActionsTitle}</p>
+              <h2
+                id="habit-action-sheet-title"
+                className="font-display text-lg font-medium text-ink truncate"
+              >
+                {actionMenuHabit.title}
+              </h2>
+            </div>
+            <button
+              type="button"
+              aria-label={strings.close}
+              onClick={() => setActionMenuHabit(null)}
+              className="w-8 h-8 inline-flex items-center justify-center rounded-md text-ink-muted hover:text-ink"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                const target = actionMenuHabit;
+                setActionMenuHabit(null);
+                setSubtopicDraft('');
+                setSubtopicInputHabitId(target.id);
+              }}
+              className="min-h-[48px] px-3 py-2.5 rounded-lg border border-forest/35 bg-forest-tint text-forest text-xs font-medium flex items-center justify-center gap-2 hover:bg-forest hover:text-white transition-colors"
+            >
+              <ListPlus className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">{ps.addSubtopic}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = actionMenuHabit;
+                setActionMenuHabit(null);
+                onEditHabit(target);
+              }}
+              className="min-h-[48px] px-3 py-2.5 rounded-lg border border-paper-rule bg-paper text-ink text-xs font-medium flex items-center justify-center gap-2 hover:bg-paper-soft transition-colors"
+            >
+              <Pencil className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">{strings.edit}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = actionMenuHabit;
+                setActionMenuHabit(null);
+                onToggleArchive(target);
+              }}
+              className="min-h-[48px] px-3 py-2.5 rounded-lg border border-paper-rule bg-paper text-ink text-xs font-medium flex items-center justify-center gap-2 hover:bg-paper-soft transition-colors"
+            >
+              {actionMenuHabit.archived ? (
+                <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />
+              ) : (
+                <Archive className="w-4 h-4 shrink-0" aria-hidden="true" />
+              )}
+              <span className="truncate">
+                {actionMenuHabit.archived ? strings.restore : strings.archive}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const target = actionMenuHabit;
+                setActionMenuHabit(null);
+                setDeleteDialogHabit({
+                  habit: target,
+                  permanent: !settings.trashEnabled,
+                });
+              }}
+              className="min-h-[48px] px-3 py-2.5 rounded-lg border border-rust/30 bg-rust-tint text-rust text-xs font-medium flex items-center justify-center gap-2 hover:bg-rust hover:text-white transition-colors"
+            >
+              <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span className="truncate">{strings.delete}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    ) : null}
     </div>
   );
 }

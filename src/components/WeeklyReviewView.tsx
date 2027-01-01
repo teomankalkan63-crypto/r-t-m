@@ -18,6 +18,7 @@ import {
   getYearRange,
 } from '../utils/dates';
 import { buildPeriodReviewPayload, formatReviewShareText } from '../utils/habits';
+import { getCelebrationStrings } from '../utils/celebrationI18n';
 import { renderReportCardPng, type RenderedReportCard } from '../utils/shareImage';
 import { VALID_REVIEW_PERIODS } from '../utils/validation';
 
@@ -78,13 +79,14 @@ export function WeeklyReviewView({
   onAddSuggestedHabit,
   onShareFeedback,
 }: WeeklyReviewViewProps) {
+  const cs = getCelebrationStrings(language);
   const [selectedReviewId, setSelectedReviewId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   // Default empty: NO habits are added to the report unless the user explicitly checks them!
   const [selectedHabitIds, setSelectedHabitIds] = useState<string[]>([]);
   const [sharing, setSharing] = useState(false);
-  const [shareIncludeItems, setShareIncludeItems] = useState(true);
-  const [shareTarget, setShareTarget] = useState<WeeklyReview | null | undefined>(undefined);
+  const [shareIncludeQuote, setShareIncludeQuote] = useState(false);
+  const [lastShareTarget, setLastShareTarget] = useState<WeeklyReview | null>(null);
   const [sharePreview, setSharePreview] = useState<{
     card: RenderedReportCard;
     shareText: string;
@@ -192,7 +194,7 @@ export function WeeklyReviewView({
     }
   }
 
-  async function buildSharePreview(target: WeeklyReview | null, showItems: boolean) {
+  async function buildSharePreview(target: WeeklyReview | null, includeQuote: boolean) {
     setSharing(true);
     try {
       const targetPeriod = target ? target.period ?? 'weekly' : period;
@@ -205,28 +207,12 @@ export function WeeklyReviewView({
         ? target.motivationQuote || getMotivationQuote(target.completionRate, language)
         : liveQuote;
 
+      // Only include habits explicitly selected by the user (never auto-add all habits)
       let itemsForCard: ReviewIncludedHabit[] | undefined;
-      if (showItems) {
-        if (target && target.includedHabits && target.includedHabits.length > 0) {
-          itemsForCard = target.includedHabits;
-        } else if (selectedSummaries.length > 0) {
-          itemsForCard = selectedSummaries;
-        } else {
-          // Build exact period breakdown so the shared image clearly shows what & how much was completed
-          const fallbackPayload = target
-            ? buildPeriodReviewPayload(
-                habits,
-                logsMap,
-                targetPeriod,
-                target.weekStart,
-                reflectionNote,
-                todayKey,
-                undefined,
-                language
-              )
-            : allStats;
-          itemsForCard = fallbackPayload.includedHabitSummaries;
-        }
+      if (target && target.includedHabits && target.includedHabits.length > 0) {
+        itemsForCard = target.includedHabits;
+      } else if (selectedSummaries.length > 0) {
+        itemsForCard = selectedSummaries;
       }
 
       const shareText = formatReviewShareText({
@@ -243,14 +229,12 @@ export function WeeklyReviewView({
         completionRate: rate,
         totalCompleted: target ? undefined : stats.totalCompleted,
         totalScheduled: target ? undefined : stats.totalScheduled,
-        quote,
-        headline: target?.headline,
+        quote: includeQuote ? quote : undefined,
+        minimal: !includeQuote,
         includedHabits: itemsForCard,
         labels: {
-          summaryHeading: strings.cardCompletedSummary,
           itemsHeading: strings.cardItemsHeading,
           recordsCompleted: strings.cardRecordsCompleted,
-          footer: strings.cardFooter,
         },
       });
 
@@ -263,17 +247,9 @@ export function WeeklyReviewView({
   }
 
   function handleOpenShare(target: WeeklyReview | null) {
-    setShareTarget(target);
-    // Show items in the image by default so "hangi şeyi ne kadar tamamlandı resmi paylaşılsın" works right away
-    setShareIncludeItems(true);
-    void buildSharePreview(target, true);
-  }
-
-  async function handleToggleShareItems(checked: boolean) {
-    setShareIncludeItems(checked);
-    if (shareTarget !== undefined) {
-      await buildSharePreview(shareTarget, checked);
-    }
+    setLastShareTarget(target);
+    setShareIncludeQuote(false);
+    void buildSharePreview(target, false);
   }
 
   async function handleNativeShareImage() {
@@ -753,10 +729,7 @@ export function WeeklyReviewView({
           role="dialog"
           aria-modal="true"
           aria-labelledby="share-modal-title"
-          onClick={() => {
-            setSharePreview(null);
-            setShareTarget(undefined);
-          }}
+          onClick={() => setSharePreview(null)}
         >
           <div
             className="w-full max-w-lg bg-paper-sheet border border-paper-rule rounded-lg p-5 sm:p-6 max-h-[92vh] overflow-y-auto space-y-4"
@@ -769,25 +742,12 @@ export function WeeklyReviewView({
               <button
                 type="button"
                 aria-label={strings.close}
-                onClick={() => {
-                  setSharePreview(null);
-                  setShareTarget(undefined);
-                }}
+                onClick={() => setSharePreview(null)}
                 className="w-9 h-9 inline-flex items-center justify-center rounded-md text-ink-muted hover:text-ink"
               >
                 <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
-
-            <label className="flex items-center gap-2.5 text-xs text-ink-secondary bg-paper border border-paper-rule-soft rounded-md px-3 py-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={shareIncludeItems}
-                onChange={(e) => void handleToggleShareItems(e.target.checked)}
-                className="accent-forest w-4 h-4 shrink-0"
-              />
-              <span>{strings.includeHabitsInImage}</span>
-            </label>
 
             <div className="border border-paper-rule bg-paper rounded-md overflow-hidden">
               <img
@@ -796,6 +756,23 @@ export function WeeklyReviewView({
                 className="w-full h-auto block"
               />
             </div>
+
+            <button
+              type="button"
+              disabled={sharing}
+              onClick={() => {
+                const next = !shareIncludeQuote;
+                setShareIncludeQuote(next);
+                void buildSharePreview(lastShareTarget, next);
+              }}
+              className={`w-full min-h-[38px] px-3.5 py-2 text-xs font-medium rounded-md border transition-colors ${
+                shareIncludeQuote
+                  ? 'bg-forest-tint border-forest/40 text-forest'
+                  : 'bg-paper border-paper-rule text-ink-secondary hover:bg-paper-soft hover:text-ink'
+              }`}
+            >
+              {shareIncludeQuote ? cs.removeQuoteFromImage : cs.addQuoteToImage}
+            </button>
 
             <div className="flex flex-wrap items-center justify-end gap-2">
               <button

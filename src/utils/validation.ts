@@ -3,7 +3,10 @@ import type {
   GoalPeriod,
   HabitCategory,
   HabitFormInput,
+  HabitSubtask,
   LanguageCode,
+  PlannerBlockColor,
+  PlannerBlockScope,
   ReviewIncludedHabit,
   ReviewPeriod,
   ReviewRecommendation,
@@ -44,6 +47,10 @@ export const LIMITS = {
   GOAL_CELLS_MAX: 52,
   LETTER_TITLE_MAX: 100,
   LETTER_CONTENT_MAX: 4000,
+  SUBTASK_MAX: 30,
+  SUBTASK_TITLE_MAX: 80,
+  BLOCK_DURATION_MIN: 5,
+  BLOCK_DURATION_MAX: 480,
 } as const;
 
 export const VALID_CATEGORIES: HabitCategory[] = [
@@ -84,6 +91,29 @@ export const VALID_THEME_MODES: ThemeMode[] = ['light', 'dark', 'system'];
 export const VALID_REVIEW_PERIODS: ReviewPeriod[] = ['daily', 'weekly', 'yearly'];
 
 export const VALID_GOAL_PERIODS: GoalPeriod[] = ['weekly', 'monthly', 'yearly'];
+
+export const VALID_PLANNER_SCOPES: PlannerBlockScope[] = [
+  'unplaced',
+  'day',
+  'week',
+  'month',
+  'yearMonth',
+  'yearWeek',
+];
+
+export const VALID_PLANNER_COLORS: PlannerBlockColor[] = ['forest', 'lapis', 'amber', 'rust'];
+
+export function sanitizeSubtasks(raw: HabitSubtask[] | undefined): HabitSubtask[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(0, LIMITS.SUBTASK_MAX)
+    .map((s) => ({
+      id: (s.id || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64),
+      title: truncateText(s.title || '', LIMITS.SUBTASK_TITLE_MAX),
+      completed: Boolean(s.completed),
+    }))
+    .filter((s) => s.id.length > 0 && s.title.length > 0);
+}
 
 export function truncateText(input: string, maxLength: number): string {
   return input.trim().slice(0, maxLength);

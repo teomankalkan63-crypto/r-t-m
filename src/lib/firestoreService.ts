@@ -22,6 +22,11 @@ import type {
   Habit,
   HabitFormInput,
   HabitLog,
+  HabitSubtask,
+  PlannerBlock,
+  PlannerBlockColor,
+  PlannerBlockInput,
+  PlannerBlockScope,
   ReviewIncludedHabit,
   ReviewPeriod,
   SuggestedHabitTemplate,
@@ -37,7 +42,10 @@ import {
   sanitizeIncludedHabits,
   sanitizeRecommendations,
   sanitizeReflectionNote,
+  sanitizeSubtasks,
   truncateText,
+  VALID_PLANNER_COLORS,
+  VALID_PLANNER_SCOPES,
   validateHabitInput,
 } from '../utils/validation';
 import { db, handleFirestoreError, OperationType } from './firebase';
@@ -420,6 +428,23 @@ export async function deleteHabit(uid: string, habitId: string): Promise<void> {
   }
 }
 
+export async function updateHabitSubtasks(
+  uid: string,
+  habitId: string,
+  subtasks: HabitSubtask[]
+): Promise<void> {
+  const path = `users/${uid}/habits/${habitId}`;
+  const clean = sanitizeSubtasks(subtasks);
+  try {
+    await updateDoc(doc(db, path), {
+      subtasks: clean,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function upsertHabitLog(
   uid: string,
   habitId: string,
@@ -707,6 +732,144 @@ export async function markLetterOpened(
 
 export async function deleteFutureLetter(uid: string, letterId: string): Promise<void> {
   const path = `users/${uid}/letters/${letterId}`;
+  try {
+    await deleteDoc(doc(db, path));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribePlannerBlocks(
+  uid: string,
+  onData: (blocks: PlannerBlock[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = `users/${uid}/plannerBlocks`;
+  const q = query(collection(db, path), where('ownerId', '==', uid), limit(300));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs.map((d) => d.data() as PlannerBlock);
+      list.sort(
+        (a, b) =>
+          (a.dateKey || '9999-99-99').localeCompare(b.dateKey || '9999-99-99') ||
+          a.hour - b.hour ||
+          a.order - b.order ||
+          a.id.localeCompare(b.id)
+      );
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped as Error);
+      }
+    }
+  );
+}
+
+export async function createPlannerBlock(
+  uid: string,
+  input: PlannerBlockInput,
+  order = 0
+): Promise<string> {
+  const title = truncateText(input.title, LIMITS.TITLE_MAX);
+  if (!title) {
+    throw new Error('Blok adı zorunludur.');
+  }
+  const durationMinutes = Math.round(
+    clampNumericValue(input.durationMinutes, LIMITS.BLOCK_DURATION_MIN, LIMITS.BLOCK_DURATION_MAX)
+  );
+  const color: PlannerBlockColor = VALID_PLANNER_COLORS.includes(input.color)
+    ? input.color
+    : 'forest';
+  const scope: PlannerBlockScope =
+    input.scope && VALID_PLANNER_SCOPES.includes(input.scope) ? input.scope : 'unplaced';
+  const dateKey = scope === 'unplaced' ? '' : (input.dateKey ?? '');
+  const hour =
+    scope === 'day' && typeof input.hour === 'number' && input.hour >= 0 && input.hour <= 23
+      ? Math.floor(input.hour)
+      : -1;
+  const blockId = generateSafeId('pb');
+  const path = `users/${uid}/plannerBlocks/${blockId}`;
+
+  try {
+    await setDoc(doc(db, path), {
+      id: blockId,
+      ownerId: uid,
+      title,
+      durationMinutes,
+      color,
+      scope,
+      dateKey,
+      hour,
+      completed: false,
+      order: Math.min(LIMITS.ORDER_MAX, Math.max(0, Math.floor(order))),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return blockId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePlannerBlock(
+  uid: string,
+  blockId: string,
+  updates: Partial<{
+    title: string;
+    durationMinutes: number;
+    color: PlannerBlockColor;
+    scope: PlannerBlockScope;
+    dateKey: string;
+    hour: number;
+    completed: boolean;
+    order: number;
+  }>
+): Promise<void> {
+  const path = `users/${uid}/plannerBlocks/${blockId}`;
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (updates.title !== undefined) {
+    const clean = truncateText(updates.title, LIMITS.TITLE_MAX);
+    if (clean) payload.title = clean;
+  }
+  if (updates.durationMinutes !== undefined) {
+    payload.durationMinutes = Math.round(
+      clampNumericValue(updates.durationMinutes, LIMITS.BLOCK_DURATION_MIN, LIMITS.BLOCK_DURATION_MAX)
+    );
+  }
+  if (updates.color !== undefined && VALID_PLANNER_COLORS.includes(updates.color)) {
+    payload.color = updates.color;
+  }
+  if (updates.scope !== undefined && VALID_PLANNER_SCOPES.includes(updates.scope)) {
+    payload.scope = updates.scope;
+  }
+  if (updates.dateKey !== undefined) {
+    payload.dateKey = updates.dateKey;
+  }
+  if (updates.hour !== undefined) {
+    payload.hour = Math.min(23, Math.max(-1, Math.floor(updates.hour)));
+  }
+  if (updates.completed !== undefined) {
+    payload.completed = Boolean(updates.completed);
+  }
+  if (updates.order !== undefined) {
+    payload.order = Math.min(LIMITS.ORDER_MAX, Math.max(0, Math.floor(updates.order)));
+  }
+
+  try {
+    await updateDoc(doc(db, path), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePlannerBlock(uid: string, blockId: string): Promise<void> {
+  const path = `users/${uid}/plannerBlocks/${blockId}`;
   try {
     await deleteDoc(doc(db, path));
   } catch (error) {

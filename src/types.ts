@@ -54,6 +54,12 @@ export interface UserProfile {
   updatedAt?: unknown;
 }
 
+export interface HabitSubtask {
+  id: string;
+  title: string;
+  completed: boolean;
+}
+
 export interface Habit {
   id: string;
   ownerId: string;
@@ -71,6 +77,7 @@ export interface Habit {
   reminderTime?: string; // Canonical "HH:mm" (24h) or ""
   inTrash?: boolean;
   deletedDate?: string; // YYYY-MM-DD or ""
+  subtasks?: HabitSubtask[];
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -195,9 +202,37 @@ export interface FutureLetter {
   title: string;
   content: string;
   createdDate: string; // YYYY-MM-DD
-  unlockDate: string; // YYYY-MM-DD (1 year later)
+  unlockDate: string; // YYYY-MM-DD
   openedDate?: string; // YYYY-MM-DD or ""
   createdAt?: unknown;
+}
+
+export type PlannerViewMode = 'day' | 'week' | 'month' | 'year';
+export type PlannerBlockScope = 'unplaced' | 'day' | 'week' | 'month' | 'yearMonth' | 'yearWeek';
+export type PlannerBlockColor = 'forest' | 'lapis' | 'amber' | 'rust';
+
+export interface PlannerBlock {
+  id: string;
+  ownerId: string;
+  title: string;
+  durationMinutes: number;
+  color: PlannerBlockColor;
+  scope: PlannerBlockScope;
+  dateKey: string; // "" when unplaced, otherwise YYYY-MM-DD
+  hour: number; // -1 when not tied to an hour, 0..23 for daily hourly slot
+  completed: boolean;
+  order: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface PlannerBlockInput {
+  title: string;
+  durationMinutes: number;
+  color: PlannerBlockColor;
+  scope?: PlannerBlockScope;
+  dateKey?: string;
+  hour?: number;
 }
 
 export const CATEGORY_LABELS: Record<HabitCategory, string> = {

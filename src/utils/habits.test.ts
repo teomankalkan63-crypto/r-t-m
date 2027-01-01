@@ -1,13 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { Goal, Habit, HabitLog } from '../types';
+import type { Goal, Habit, HabitLog, PlannerBlock } from '../types';
 import {
   addDays,
   addOneYear,
   daysBetween,
   formatWeekRange,
+  getMonthGridDates,
   getWeekDates,
   getWeekStartMonday,
+  getYearMonths,
+  getYearWeeks,
 } from './dates';
 import {
   computeInfinityPoints,
@@ -33,10 +36,21 @@ import {
 import { getMotivationQuote, getStrings, LANGUAGE_OPTIONS } from '../i18n';
 import { CLASSIC_SONGS, pickSongForDate } from './music';
 import {
+  checkSlotDurationOverflow,
+  clampPomodoroMinutes,
+  formatCountdown,
+  formatHourSlot,
+  getNextBlockForPomodoro,
+  sortBlocksForQueue,
+} from './planner';
+import { getCelebrationStrings } from './celebrationI18n';
+import { getPlannerStrings } from './plannerI18n';
+import {
   formatReminderTime,
   from24HourTime,
   makeLogId,
   parseNumericDraft,
+  sanitizeSubtasks,
   to24HourTime,
   validateHabitInput,
 } from './validation';
@@ -324,3 +338,127 @@ test('isEveryDay, percentToGoalStage, goal slot indexing, and leap-year addOneYe
   assert.equal(addOneYear('2028-02-29'), '2029-02-28');
   assert.equal(addOneYear('2027-01-05'), '2028-01-05');
 });
+
+test('planner helpers format hours/countdowns, clamp pomodoro minutes, and order queue chronologically', () => {
+  assert.equal(formatHourSlot(0, '24h'), '00:00');
+  assert.equal(formatHourSlot(13, '24h'), '13:00');
+  assert.equal(formatHourSlot(0, '12h'), '12:00 AM');
+  assert.equal(formatHourSlot(13, '12h'), '1:00 PM');
+
+  assert.equal(formatCountdown(0), '00:00');
+  assert.equal(formatCountdown(125), '02:05');
+  assert.equal(formatCountdown(-10), '00:00');
+
+  assert.equal(clampPomodoroMinutes(0), 1);
+  assert.equal(clampPomodoroMinutes(500), 240);
+  assert.equal(clampPomodoroMinutes(Number.NaN), 25);
+  assert.equal(clampPomodoroMinutes(42.4), 42);
+
+  const mkBlock = (overrides: Partial<PlannerBlock>): PlannerBlock => ({
+    id: 'b1',
+    ownerId: 'u1',
+    title: 'Block',
+    durationMinutes: 25,
+    color: 'forest',
+    scope: 'day',
+    dateKey: '2027-01-01',
+    hour: 9,
+    completed: false,
+    order: 0,
+    ...overrides,
+  });
+
+  const blocks: PlannerBlock[] = [
+    mkBlock({ id: 'unplaced', scope: 'unplaced', dateKey: '', hour: -1 }),
+    mkBlock({ id: 'later', scope: 'day', dateKey: '2027-01-01', hour: 14 }),
+    mkBlock({ id: 'done', scope: 'day', dateKey: '2027-01-01', hour: 7, completed: true }),
+    mkBlock({ id: 'first', scope: 'day', dateKey: '2027-01-01', hour: 9 }),
+    mkBlock({ id: 'tomorrow', scope: 'day', dateKey: '2027-01-02', hour: 8 }),
+  ];
+
+  const queue = sortBlocksForQueue(blocks, '2027-01-01', '2027-01-01');
+  assert.deepEqual(
+    queue.map((b) => b.id),
+    ['first', 'later', 'tomorrow', 'unplaced']
+  );
+  assert.equal(getNextBlockForPomodoro(blocks, '2027-01-01', '2027-01-01')?.id, 'first');
+  assert.equal(getNextBlockForPomodoro(blocks, '2027-01-01', '2027-01-01', 'first')?.id, 'later');
+});
+
+test('calendar grid, year months/weeks, sanitizeSubtasks, and Arabic planner strings work correctly', () => {
+  const grid = getMonthGridDates('2027-01-15');
+  assert.equal(grid.length % 7, 0);
+  assert.ok(grid.length >= 28 && grid.length <= 42);
+  assert.ok(grid.some((c) => c.dateKey === '2027-01-01' && c.inCurrentMonth));
+  assert.ok(grid.some((c) => c.dateKey === '2027-01-31' && c.inCurrentMonth));
+
+  const months = getYearMonths(2027);
+  assert.equal(months.length, 12);
+  assert.equal(months[0].startKey, '2027-01-01');
+  assert.equal(months[11].startKey, '2027-12-01');
+
+  const weeks = getYearWeeks(2027);
+  assert.equal(weeks.length, 52);
+  assert.equal(weeks[0].weekNumber, 1);
+  assert.equal(weeks[51].weekNumber, 52);
+
+  const cleaned = sanitizeSubtasks([
+    { id: 's1', title: '  Bölüm 1  ', completed: true },
+    { id: '', title: 'Boş id', completed: false },
+    { id: 's2', title: '   ', completed: false },
+    { id: 's3', title: 'A'.repeat(120), completed: false },
+  ]);
+  assert.equal(cleaned.length, 2);
+  assert.equal(cleaned[0].title, 'Bölüm 1');
+  assert.equal(cleaned[0].completed, true);
+  assert.equal(cleaned[1].title.length, 80);
+
+  const arStrings = getPlannerStrings('ar');
+  assert.ok(arStrings.navPlanner.length > 0);
+  assert.ok(arStrings.startPlan.length > 0);
+  assert.ok(arStrings.letterChooseUnlockDate.length > 0);
+});
+
+test('checkSlotDurationOverflow warns when hourly (60m) or daily (1440m) limits are exceeded', () => {
+  const mk = (overrides: Partial<PlannerBlock>): PlannerBlock => ({
+    id: 'b1',
+    ownerId: 'u1',
+    title: 'Derin Çalışma',
+    durationMinutes: 45,
+    color: 'forest',
+    scope: 'day',
+    dateKey: '2027-01-01',
+    hour: 9,
+    completed: false,
+    order: 0,
+    ...overrides,
+  });
+
+  const existing = mk({ id: 'existing', durationMinutes: 45, hour: 9 });
+  const moving = mk({ id: 'moving', title: 'Okuma', durationMinutes: 30, hour: 10 });
+
+  const hourlyOverflow = checkSlotDurationOverflow([existing, moving], moving, 'day', '2027-01-01', 9, '09:00');
+  assert.ok(hourlyOverflow);
+  assert.equal(hourlyOverflow.totalMinutes, 75);
+  assert.equal(hourlyOverflow.capacityMinutes, 60);
+
+  const hourlyFits = checkSlotDurationOverflow(
+    [existing, { ...moving, durationMinutes: 15 }],
+    { ...moving, durationMinutes: 15 },
+    'day',
+    '2027-01-01',
+    9,
+    '09:00'
+  );
+  assert.equal(hourlyFits, null);
+
+  const unplaced = checkSlotDurationOverflow([existing, moving], moving, 'unplaced', '', -1, '');
+  assert.equal(unplaced, null);
+
+  const tr = getCelebrationStrings('tr');
+  assert.equal(tr.overflowAcknowledge, 'Farkındayım');
+  assert.equal(tr.overflowUndo, 'Geri al');
+  assert.ok(tr.overflowBody('Okuma', 75, 60, 'dk').includes('75'));
+});
+
+
