@@ -29,6 +29,25 @@
           "type": "integer",
           "description": "Hafta başlangıç günü (1 = Pazartesi)."
         },
+        "language": {
+          "type": "string",
+          "enum": ["tr", "en", "es", "fr", "de", "pt", "ru", "ar", "zh", "ja", "hi"],
+          "description": "Arayüz dili."
+        },
+        "clockFormat": {
+          "type": "string",
+          "enum": ["24h", "12h"],
+          "description": "Saat gösterim biçimi."
+        },
+        "trashEnabled": {
+          "type": "boolean",
+          "description": "Çöp kutusunun etkin olup olmadığı."
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "dark", "system"],
+          "description": "Uygulama renk teması (aydınlık, karanlık, sistem)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -99,6 +118,20 @@
         },
         "order": {
           "type": "integer"
+        },
+        "reminderTime": {
+          "type": "string",
+          "maxLength": 5,
+          "description": "HH:mm biçiminde isteğe bağlı saat."
+        },
+        "inTrash": {
+          "type": "boolean",
+          "description": "Çöp kutusunda sabit bekletme bayrağı."
+        },
+        "deletedDate": {
+          "type": "string",
+          "maxLength": 10,
+          "description": "Çöp kutusuna taşındığı YYYY-MM-DD tarihi."
         },
         "createdAt": {
           "type": "string",
@@ -193,7 +226,7 @@
     },
     "WeeklyReview": {
       "title": "WeeklyReview",
-      "description": "Gemini tarafından üretilmiş yapılandırılmış haftalık değerlendirme fasikülü.",
+      "description": "Günlük, haftalık veya yıllık değerlendirme raporu.",
       "type": "object",
       "properties": {
         "id": {
@@ -220,6 +253,10 @@
           "maxLength": 10,
           "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
         },
+        "period": {
+          "type": "string",
+          "enum": ["daily", "weekly", "yearly"]
+        },
         "headline": {
           "type": "string",
           "minLength": 1,
@@ -245,6 +282,14 @@
         "completionRate": {
           "type": "number"
         },
+        "motivationQuote": {
+          "type": "string",
+          "maxLength": 260
+        },
+        "includedHabits": {
+          "type": "array",
+          "description": "İsteğe bağlı rapora dahil edilen alışkanlık özetleri."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -263,16 +308,126 @@
         "completionRate",
         "createdAt"
       ]
+    },
+    "Goal": {
+      "title": "Goal",
+      "description": "Sonsuzluk düzeninde 4 aşamalı güneş / ay ile takip edilen haftalık (7), aylık (30) veya yıllık (52) hedef.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "why": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 180
+        },
+        "period": {
+          "type": "string",
+          "enum": ["weekly", "monthly", "yearly"]
+        },
+        "cells": {
+          "type": "object",
+          "description": "Kutu indeksi -> 0 | 25 | 50 | 75 | 100 haritası (en fazla 52 anahtar)."
+        },
+        "habitIds": {
+          "type": "array",
+          "description": "Hedefe bağlı isteğe bağlı alışkanlık kimlikleri (en fazla 30)."
+        },
+        "showOnHome": {
+          "type": "boolean",
+          "description": "Hedefin ana ekranda (Bugün sayfasında) gösterilip gösterilmeyeceği."
+        },
+        "createdDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "title", "why", "period", "cells", "createdDate", "createdAt", "updatedAt"]
+    },
+    "FutureLetter": {
+      "title": "FutureLetter",
+      "description": "1 yıl sonra açılmak üzere mühürlenen geleceğe mektup.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4000
+        },
+        "createdDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "unlockDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "openedDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "title", "content", "createdDate", "unlockDate", "createdAt"]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Doğrulanmış kullanıcının kendi profili ve haftalık tercihleri."
+      "description": "Doğrulanmış kullanıcının kendi profili ve ayarları."
     },
     "/users/{userId}/habits/{habitId}": {
       "schema": { "$ref": "#/entities/Habit" },
-      "description": "Kullanıcıya ait alışkanlık tanımları."
+      "description": "Kullanıcıya ait alışkanlık tanımları (isteğe bağlı saat ve çöp kutusu durumu dahil)."
     },
     "/users/{userId}/logs/{logId}": {
       "schema": { "$ref": "#/entities/HabitLog" },
@@ -284,7 +439,15 @@
     },
     "/users/{userId}/reviews/{reviewId}": {
       "schema": { "$ref": "#/entities/WeeklyReview" },
-      "description": "Saklanan AI destekli haftalık değerlendirme raporları."
+      "description": "Saklanan günlük/haftalık/yıllık AI değerlendirme raporları."
+    },
+    "/users/{userId}/goals/{goalId}": {
+      "schema": { "$ref": "#/entities/Goal" },
+      "description": "Sonsuzluk düzenli haftalık/aylık/yıllık hedefler."
+    },
+    "/users/{userId}/letters/{letterId}": {
+      "schema": { "$ref": "#/entities/FutureLetter" },
+      "description": "1 yıl sonra açılacak geleceğe mektuplar."
     }
   }
 }

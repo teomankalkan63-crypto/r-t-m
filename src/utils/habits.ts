@@ -6,11 +6,12 @@ import {
   type TimeOfDay,
   type WeeklyReviewRequestPayload,
 } from '../types';
-import { addDays, getDayOfWeek, getShortDayLabel, getWeekDates } from './dates';
+import type { LanguageCode, ReviewIncludedHabit, ReviewPeriod } from '../types';
+import { addDays, getDatesInRange, getDayOfWeek, getShortDayLabel, getWeekDates, getYearRange } from './dates';
 import { makeLogId } from './validation';
 
 export function isHabitScheduledOnDate(habit: Habit, dateKey: string): boolean {
-  if (habit.archived) return false;
+  if (habit.archived || habit.inTrash) return false;
   return habit.frequencyDays.includes(getDayOfWeek(dateKey));
 }
 
@@ -172,35 +173,85 @@ export function buildWeeklyReviewPayload(
   reflectionNote: string,
   referenceTodayKey: string
 ): WeeklyReviewRequestPayload {
-  const activeHabits = habits.filter((h) => !h.archived);
-  const weekDates = getWeekDates(weekStartKey);
-  const weekEndKey = weekDates[6];
+  return buildPeriodReviewPayload(
+    habits,
+    logsMap,
+    'weekly',
+    weekStartKey,
+    reflectionNote,
+    referenceTodayKey
+  );
+}
+
+export function buildPeriodReviewPayload(
+  habits: Habit[],
+  logsMap: Record<string, HabitLog>,
+  period: ReviewPeriod,
+  referenceDateKey: string,
+  reflectionNote: string,
+  referenceTodayKey: string,
+  includedHabitIds?: string[],
+  language: LanguageCode = 'tr'
+): WeeklyReviewRequestPayload & { includedHabitSummaries: ReviewIncludedHabit[] } {
+  const activePool = habits.filter((h) => !h.archived && !h.inTrash);
+  const selectedHabits =
+    includedHabitIds && includedHabitIds.length > 0
+      ? activePool.filter((h) => includedHabitIds.includes(h.id))
+      : activePool;
+
+  let periodStart = referenceDateKey;
+  let periodEnd = referenceDateKey;
+  let periodDates: string[] = [referenceDateKey];
+
+  if (period === 'weekly') {
+    periodDates = getWeekDates(referenceDateKey);
+    periodStart = periodDates[0];
+    periodEnd = periodDates[6];
+  } else if (period === 'yearly') {
+    const yr = getYearRange(referenceDateKey);
+    periodStart = yr.start;
+    periodEnd = yr.end <= referenceTodayKey ? yr.end : referenceTodayKey;
+    if (periodEnd < periodStart) periodEnd = periodStart;
+    periodDates = getDatesInRange(periodStart, periodEnd);
+  }
 
   let totalScheduled = 0;
   let totalCompleted = 0;
   let totalRatio = 0;
 
-  const dailyRates = weekDates.map((date) => {
-    const summary = calculateDailySummary(activeHabits, logsMap, date);
-    totalScheduled += summary.scheduledCount;
-    totalCompleted += summary.completedCount;
-    totalRatio += summary.ratioSum;
-    return {
-      date,
-      dayLabel: getShortDayLabel(date),
-      rate: summary.ratePercent,
-      completed: summary.completedCount,
-      scheduled: summary.scheduledCount,
-    };
-  });
+  const dailyRates =
+    period === 'yearly'
+      ? []
+      : periodDates.map((date) => {
+          const summary = calculateDailySummary(selectedHabits, logsMap, date);
+          totalScheduled += summary.scheduledCount;
+          totalCompleted += summary.completedCount;
+          totalRatio += summary.ratioSum;
+          return {
+            date,
+            dayLabel: getShortDayLabel(date),
+            rate: summary.ratePercent,
+            completed: summary.completedCount,
+            scheduled: summary.scheduledCount,
+          };
+        });
 
-  const habitStats = activeHabits.map((habit) => {
+  if (period === 'yearly') {
+    for (const date of periodDates) {
+      const summary = calculateDailySummary(selectedHabits, logsMap, date);
+      totalScheduled += summary.scheduledCount;
+      totalCompleted += summary.completedCount;
+      totalRatio += summary.ratioSum;
+    }
+  }
+
+  const habitStats = selectedHabits.map((habit) => {
     let scheduledDays = 0;
     let completedDays = 0;
     let ratioSum = 0;
     let totalValueLogged = 0;
 
-    for (const date of weekDates) {
+    for (const date of periodDates) {
       if (!isHabitScheduledOnDate(habit, date)) continue;
       scheduledDays += 1;
       const log = getLogForHabitDate(logsMap, habit.id, date);
@@ -223,18 +274,57 @@ export function buildWeeklyReviewPayload(
     };
   });
 
+  const includedHabitSummaries: ReviewIncludedHabit[] = habitStats.map((h) => ({
+    title: h.title,
+    loggedText:
+      h.trackingType === 'numeric'
+        ? `${h.totalValueLogged} ${h.unit}`.trim()
+        : `${h.completedDays}/${h.scheduledDays}`,
+    ratio: h.averageRatio,
+  }));
+
   const completionRate = totalScheduled > 0 ? Math.round((totalRatio / totalScheduled) * 100) : 0;
 
   return {
-    weekStart: weekStartKey,
-    weekEnd: weekEndKey,
+    period,
+    language,
+    weekStart: periodStart,
+    weekEnd: periodEnd,
     completionRate,
     totalScheduled,
     totalCompleted,
     reflectionNote: reflectionNote.trim().slice(0, 1200),
     habits: habitStats,
     dailyRates,
+    includedHabitSummaries,
   };
+}
+
+export function formatReviewShareText(params: {
+  title: string;
+  dateLabel: string;
+  completionRate: number;
+  quote: string;
+  includedHabits?: ReviewIncludedHabit[];
+}): string {
+  const lines = [
+    `Ritim — ${params.title}`,
+    `${params.dateLabel} · %${params.completionRate}`,
+    '',
+    `"${params.quote}"`,
+  ];
+  if (params.includedHabits && params.includedHabits.length > 0) {
+    lines.push('');
+    for (const h of params.includedHabits) {
+      lines.push(`• ${h.title}: ${h.loggedText} (%${h.ratio})`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export function isEveryDay(days: number[]): boolean {
+  const unique = new Set(days.filter((d) => Number.isInteger(d) && d >= 0 && d <= 6));
+  return unique.size === 7;
 }
 
 export function formatFrequencySummary(days: number[]): string {

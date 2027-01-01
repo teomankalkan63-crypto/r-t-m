@@ -1,21 +1,30 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Archive,
   Check,
   ChevronLeft,
   ChevronRight,
+  Clock,
+  ExternalLink,
   Minus,
+  Music,
+  Pause,
   Pencil,
+  Play,
   Plus,
   RotateCcw,
+  Shuffle,
   Trash2,
+  Unlink,
 } from 'lucide-react';
-import {
-  CATEGORY_LABELS,
-  TIME_OF_DAY_LABELS,
-  type Habit,
-  type HabitLog,
-  type SuggestedHabitTemplate,
+import type { TranslationStrings } from '../i18n';
+import type {
+  Goal,
+  GoalStage,
+  Habit,
+  HabitLog,
+  SuggestedHabitTemplate,
+  UserSettings,
 } from '../types';
 import {
   addDays,
@@ -28,6 +37,11 @@ import {
   getWeekStartMonday,
 } from '../utils/dates';
 import {
+  getGoalSlotIndexForDate,
+  nextGoalStage,
+  percentToGoalStage,
+} from '../utils/goals';
+import {
   calculateCurrentStreak,
   calculateDailySummary,
   calculateLongestStreak,
@@ -36,74 +50,159 @@ import {
   getHabitCompletionRatio,
   getLogForHabitDate,
   groupHabitsByTimeOfDay,
+  isEveryDay,
   isHabitCompleted,
   isHabitScheduledOnDate,
   STARTER_TEMPLATES,
 } from '../utils/habits';
-import { LIMITS } from '../utils/validation';
+import { fetchSongPreview, getSongSearchUrl, pickSongForDate, type SongPreview } from '../utils/music';
+import { getIntlLocale } from '../utils/dates';
+import { formatReminderTime, LIMITS, parseNumericDraft } from '../utils/validation';
+import { SunMoonGlyph } from './SunMoonGlyph';
 
 interface TodayViewProps {
   habits: Habit[];
   logsMap: Record<string, HabitLog>;
+  goals: Goal[];
   selectedDate: string;
   todayKey: string;
   reflectionNote: string;
   reflectionSaving: boolean;
   reflectionSavedAt: string | null;
+  settings: UserSettings;
+  strings: TranslationStrings;
   onSelectDate: (dateKey: string) => void;
   onToggleBoolean: (habit: Habit, dateKey: string) => void;
   onAdjustNumeric: (habit: Habit, dateKey: string, nextValue: number, completed: boolean) => void;
+  onUpdateGoalCells: (goal: Goal, nextCells: Record<string, GoalStage>) => Promise<void>;
+  onUpdateGoalMeta: (goalId: string, updates: { habitIds?: string[]; showOnHome?: boolean }) => Promise<void>;
   onOpenNew: () => void;
   onEditHabit: (habit: Habit) => void;
   onToggleArchive: (habit: Habit) => void;
-  onDeleteHabit: (habit: Habit) => void;
+  onTrashHabit: (habit: Habit) => void;
+  onRestoreFromTrash: (habit: Habit) => void;
+  onDeletePermanent: (habit: Habit) => void;
   onSeedTemplates: (templates: SuggestedHabitTemplate[]) => Promise<void>;
   onSaveReflection: (note: string) => void;
 }
 
-type ListFilter = 'scheduled' | 'all' | 'archived';
+export type TodayListFilter = 'scheduled' | 'all' | 'archived' | 'trash';
 
-function formatNumberTr(value: number): string {
-  return new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 2 }).format(value);
+function formatNumberLocale(value: number, lang: UserSettings['language']): string {
+  return new Intl.NumberFormat(getIntlLocale(lang), { maximumFractionDigits: 2 }).format(value);
 }
 
 export function TodayView({
   habits,
   logsMap,
+  goals,
   selectedDate,
   todayKey,
   reflectionNote,
   reflectionSaving,
   reflectionSavedAt,
+  settings,
+  strings,
   onSelectDate,
   onToggleBoolean,
   onAdjustNumeric,
+  onUpdateGoalCells,
+  onUpdateGoalMeta,
   onOpenNew,
   onEditHabit,
   onToggleArchive,
-  onDeleteHabit,
+  onTrashHabit,
+  onRestoreFromTrash,
+  onDeletePermanent,
   onSeedTemplates,
   onSaveReflection,
 }: TodayViewProps) {
-  const [filter, setFilter] = useState<ListFilter>('scheduled');
+  const [filter, setFilter] = useState<TodayListFilter>('scheduled');
   const [seeding, setSeeding] = useState(false);
   const [draftNote, setDraftNote] = useState(reflectionNote);
   const [editingNumericHabitId, setEditingNumericHabitId] = useState<string | null>(null);
   const [numericDraft, setNumericDraft] = useState('');
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleteDialogHabit, setDeleteDialogHabit] = useState<{ habit: Habit; permanent: boolean } | null>(null);
+  const [songOffset, setSongOffset] = useState(0);
+
+  // In-app streaming music preview state
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [songPreview, setSongPreview] = useState<SongPreview>({ previewUrl: null, artworkUrl: null });
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [audioProgress, setAudioProgress] = useState(0);
+  const [audioError, setAudioError] = useState<string | null>(null);
 
   useEffect(() => {
     setDraftNote(reflectionNote);
   }, [reflectionNote, selectedDate]);
 
+  useEffect(() => {
+    setSongOffset(0);
+  }, [selectedDate]);
+
+  const song = pickSongForDate(selectedDate, songOffset);
+
+  useEffect(() => {
+    let cancelled = false;
+    setPreviewLoading(true);
+    setAudioError(null);
+    setIsPlaying(false);
+    setAudioProgress(0);
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+    }
+
+    void fetchSongPreview(song).then((res) => {
+      if (cancelled) return;
+      setSongPreview(res);
+      setPreviewLoading(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [song.title, song.artist]);
+
+  function toggleAudioPlay() {
+    const el = audioRef.current;
+    if (!el || !songPreview.previewUrl) return;
+    setAudioError(null);
+    if (isPlaying) {
+      el.pause();
+      setIsPlaying(false);
+    } else {
+      void el.play().then(
+        () => setIsPlaying(true),
+        () => {
+          setIsPlaying(false);
+          setAudioError('Bu şarkı bu tarayıcıda oynatılamadı. YouTube ile açabilirsiniz.');
+        }
+      );
+    }
+  }
+
   const weekStart = getWeekStartMonday(selectedDate);
   const weekDates = getWeekDates(weekStart);
-  const activeHabits = habits.filter((h) => !h.archived);
-  const archivedHabits = habits.filter((h) => h.archived);
+
+  const trashHabits = habits.filter((h) => Boolean(h.inTrash));
+  const nonTrashHabits = habits.filter((h) => !h.inTrash);
+  const activeHabits = nonTrashHabits.filter((h) => !h.archived);
+  const archivedHabits = nonTrashHabits.filter((h) => h.archived);
   const dailySummary = calculateDailySummary(activeHabits, logsMap, selectedDate);
+  const showTrashTab = settings.trashEnabled || trashHabits.length > 0;
+
+  useEffect(() => {
+    if (filter === 'trash' && !showTrashTab) {
+      setFilter('scheduled');
+    }
+  }, [filter, showTrashTab]);
 
   const visibleHabits =
-    filter === 'archived'
+    filter === 'trash'
+      ? trashHabits
+      : filter === 'archived'
       ? archivedHabits
       : filter === 'all'
       ? activeHabits
@@ -115,6 +214,8 @@ export function TodayView({
     const s = calculateLongestStreak(h, logsMap, todayKey);
     return Math.max(max, s);
   }, 0);
+
+  const pinnedGoals = goals.filter((g) => Boolean(g.showOnHome));
 
   const ringRadius = 38;
   const ringCircumference = 2 * Math.PI * ringRadius;
@@ -130,12 +231,23 @@ export function TodayView({
   }
 
   function handleNumericCommit(habit: Habit) {
-    const parsed = Number(numericDraft.replace(',', '.'));
+    const parsed = parseNumericDraft(numericDraft);
     if (Number.isFinite(parsed) && parsed >= 0) {
       const clean = Math.min(1000000, Math.round(parsed * 100) / 100);
       onAdjustNumeric(habit, selectedDate, clean, clean >= habit.targetValue);
     }
     setEditingNumericHabitId(null);
+  }
+
+  function handleConfirmDelete() {
+    if (!deleteDialogHabit) return;
+    const { habit, permanent } = deleteDialogHabit;
+    setDeleteDialogHabit(null);
+    if (permanent || !settings.trashEnabled) {
+      onDeletePermanent(habit);
+    } else {
+      onTrashHabit(habit);
+    }
   }
 
   return (
@@ -144,17 +256,17 @@ export function TodayView({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-6 border-b border-paper-rule">
         <div>
           <p className="text-xs font-mono text-ink-muted mb-1.5">
-            {getFullDayLabel(selectedDate)}
-            {selectedDate === todayKey ? ' · Bugün' : ''}
+            {getFullDayLabel(selectedDate, settings.language)}
+            {selectedDate === todayKey ? ` · ${strings.navToday}` : ''}
           </p>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
             <h1 className="font-display text-3xl md:text-4xl font-medium tracking-tight text-ink">
-              {formatEditorialDate(selectedDate)}
+              {formatEditorialDate(selectedDate, settings.language)}
             </h1>
             <div className="flex items-center gap-1 ml-1">
               <button
                 type="button"
-                aria-label="Önceki gün"
+                aria-label={strings.prevDay}
                 onClick={() => onSelectDate(addDays(selectedDate, -1))}
                 className="w-9 h-9 inline-flex items-center justify-center rounded-md border border-paper-rule bg-paper-sheet text-ink-secondary hover:text-ink hover:bg-paper-soft transition-colors"
               >
@@ -162,7 +274,7 @@ export function TodayView({
               </button>
               <button
                 type="button"
-                aria-label="Sonraki gün"
+                aria-label={strings.nextDay}
                 onClick={() => onSelectDate(addDays(selectedDate, 1))}
                 className="w-9 h-9 inline-flex items-center justify-center rounded-md border border-paper-rule bg-paper-sheet text-ink-secondary hover:text-ink hover:bg-paper-soft transition-colors"
               >
@@ -174,7 +286,7 @@ export function TodayView({
                   onClick={() => onSelectDate(todayKey)}
                   className="ml-1 px-2.5 min-h-[36px] text-xs text-forest hover:underline underline-offset-4 whitespace-nowrap"
                 >
-                  Bugüne dön
+                  {strings.backToToday}
                 </button>
               ) : null}
             </div>
@@ -187,14 +299,14 @@ export function TodayView({
           className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 bg-forest text-white text-sm font-medium rounded-md hover:bg-forest-hover transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" aria-hidden="true" />
-          <span>Yeni alışkanlık</span>
+          <span>{strings.newHabit}</span>
         </button>
       </div>
 
       {/* Horizontal 7-day planner strip */}
       <div
         role="group"
-        aria-label="Haftanın günleri"
+        aria-label={strings.thisWeek}
         className="grid grid-cols-7 gap-1.5 sm:gap-2 py-5 border-b border-paper-rule-soft"
       >
         {weekDates.map((d) => {
@@ -209,29 +321,23 @@ export function TodayView({
               aria-pressed={isSelected}
               className={`min-h-[60px] px-1 py-2 rounded-md border flex flex-col items-center justify-center gap-1 transition-colors ${
                 isSelected
-                  ? 'bg-ink text-white border-ink'
+                  ? 'bg-ink text-paper border-ink'
                   : isToday
-                  ? 'bg-forest-tint text-forest border-forest/30 hover:border-forest'
+                  ? 'bg-forest-tint text-forest border-forest/35 hover:border-forest'
                   : 'bg-paper-sheet text-ink border-paper-rule-soft hover:border-paper-rule'
               }`}
             >
-              <span
-                className={`text-[11px] ${
-                  isSelected ? 'text-white/80' : 'text-ink-muted'
-                }`}
-              >
-                {getShortDayLabel(d)}
+              <span className={`text-[11px] ${isSelected ? 'text-paper/80' : 'text-ink-muted'}`}>
+                {getShortDayLabel(d, settings.language)}
               </span>
-              <span className="font-mono text-sm font-medium tabular-nums">
-                {getDayNumber(d)}
-              </span>
+              <span className="font-mono text-sm font-medium tabular-nums">{getDayNumber(d)}</span>
               <span
                 className={`w-6 h-[2px] rounded-full ${
-                  isSelected ? 'bg-white/25' : 'bg-paper-rule-soft'
+                  isSelected ? 'bg-paper/25' : 'bg-paper-rule-soft'
                 } overflow-hidden`}
               >
                 <span
-                  className={`block h-full ${isSelected ? 'bg-white' : 'bg-forest'}`}
+                  className={`block h-full ${isSelected ? 'bg-paper' : 'bg-forest'}`}
                   style={{ width: `${summary.ratePercent}%` }}
                 />
               </span>
@@ -240,18 +346,21 @@ export function TodayView({
         })}
       </div>
 
-      {/* Main asymmetric journal spread: 68% ruled folio + 32% margin rail */}
+      {/* Main asymmetric journal spread */}
       <div className="grid lg:grid-cols-12 gap-10 lg:gap-12 pt-8">
         <section className="lg:col-span-8 min-w-0">
           {/* Interactive filter segmented control */}
           <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-            <div className="inline-flex items-center gap-1 p-1 bg-paper-soft rounded-md border border-paper-rule-soft">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-paper-soft rounded-md border border-paper-rule-soft">
               {(
                 [
-                  { id: 'scheduled', label: 'Bugünün planı' },
-                  { id: 'all', label: `Tümü (${activeHabits.length})` },
-                  { id: 'archived', label: `Arşiv (${archivedHabits.length})` },
-                ] as { id: ListFilter; label: string }[]
+                  { id: 'scheduled', label: strings.todayPlan },
+                  { id: 'all', label: `${strings.all} (${activeHabits.length})` },
+                  { id: 'archived', label: `${strings.archive} (${archivedHabits.length})` },
+                  ...(showTrashTab
+                    ? [{ id: 'trash' as TodayListFilter, label: `${strings.trash} (${trashHabits.length})` }]
+                    : []),
+                ] as { id: TodayListFilter; label: string }[]
               ).map((tab) => {
                 const active = filter === tab.id;
                 return (
@@ -271,18 +380,17 @@ export function TodayView({
               })}
             </div>
             <span className="text-xs font-mono text-ink-muted tabular-nums">
-              {dailySummary.completedCount} / {dailySummary.scheduledCount} tamamlandı
+              {dailySummary.completedCount} / {dailySummary.scheduledCount}
             </span>
           </div>
 
-          {habits.length === 0 ? (
+          {nonTrashHabits.length === 0 && filter !== 'trash' ? (
             <div className="bg-paper-sheet border border-paper-rule p-6 md:p-8">
               <h2 className="font-display text-2xl font-medium text-ink mb-2">
-                İlk sayfanız hazır
+                {strings.firstPageReady}
               </h2>
               <p className="text-sm text-ink-secondary leading-relaxed max-w-lg mb-6">
-                Kendi alışkanlıklarınızı ekleyebilir ya da dengeli bir başlangıç için aşağıdaki
-                5 temel öneriyi tek tıkla ajandanıza aktarabilirsiniz.
+                {strings.firstPageDesc}
               </p>
 
               <ul className="divide-y divide-paper-rule-soft border-y border-paper-rule-soft mb-6">
@@ -291,10 +399,10 @@ export function TodayView({
                     <div className="min-w-0">
                       <p className="text-sm font-medium text-ink">{tpl.title}</p>
                       <p className="text-xs text-ink-muted mt-0.5">
-                        {CATEGORY_LABELS[tpl.category]} · {TIME_OF_DAY_LABELS[tpl.timeOfDay]} ·{' '}
+                        {strings.categories[tpl.category]} · {strings.timeOfDay[tpl.timeOfDay]} ·{' '}
                         {tpl.trackingType === 'numeric'
-                          ? `${formatNumberTr(tpl.targetValue)} ${tpl.unit}`
-                          : 'Onay kutusu'}
+                          ? `${formatNumberLocale(tpl.targetValue, settings.language)} ${tpl.unit}`
+                          : strings.checkboxMode}
                       </p>
                     </div>
                   </li>
@@ -308,28 +416,70 @@ export function TodayView({
                   disabled={seeding}
                   className="min-h-[44px] px-5 py-2.5 bg-forest text-white text-sm font-medium rounded-md hover:bg-forest-hover disabled:opacity-60 transition-colors"
                 >
-                  {seeding ? 'Ekleniyor…' : 'Önerileri ajandaya ekle'}
+                  {seeding ? strings.addingTemplates : strings.addStarterTemplates}
                 </button>
                 <button
                   type="button"
                   onClick={onOpenNew}
                   className="min-h-[44px] px-5 py-2.5 bg-paper text-ink text-sm rounded-md border border-paper-rule hover:bg-paper-soft transition-colors"
                 >
-                  Kendim oluşturacağım
+                  {strings.createMyself}
                 </button>
               </div>
+            </div>
+          ) : filter === 'trash' ? (
+            <div className="space-y-4">
+              <p className="text-xs text-ink-muted">{strings.trashHint}</p>
+              {trashHabits.length === 0 ? (
+                <div className="border-t border-b border-paper-rule py-12 text-center">
+                  <p className="font-display text-xl text-ink">{strings.emptyTrash}</p>
+                </div>
+              ) : (
+                <ul className="divide-y divide-paper-rule-soft border-y border-paper-rule">
+                  {trashHabits.map((habit) => (
+                    <li
+                      key={habit.id}
+                      className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-base font-medium text-ink">{habit.title}</p>
+                        <p className="text-xs text-ink-muted mt-0.5">
+                          {strings.categories[habit.category]}
+                          {habit.deletedDate
+                            ? ` · ${formatEditorialDate(habit.deletedDate, settings.language)}`
+                            : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onRestoreFromTrash(habit)}
+                          className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 text-xs font-medium text-forest bg-forest-tint border border-forest/25 rounded-md hover:bg-forest hover:text-white transition-colors"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{strings.restore}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteDialogHabit({ habit, permanent: true })}
+                          className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 text-xs font-medium text-rust bg-rust-tint border border-rust/25 rounded-md hover:bg-rust hover:text-white transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>{strings.deletePermanently}</span>
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           ) : visibleHabits.length === 0 ? (
             <div className="border-t border-b border-paper-rule py-12 text-center">
               <p className="font-display text-xl text-ink mb-2">
-                {filter === 'archived'
-                  ? 'Arşivlenmiş alışkanlık bulunmuyor'
-                  : 'Bu gün için planlı alışkanlık yok'}
+                {filter === 'archived' ? strings.emptyArchivedTitle : strings.emptyScheduledTitle}
               </p>
               <p className="text-sm text-ink-muted mb-5">
-                {filter === 'archived'
-                  ? 'Arşivlediğiniz alışkanlıklar geçmiş kayıtlarını koruyarak burada listelenir.'
-                  : 'Diğer alışkanlıkları görmek için Tümü sekmesine geçebilir veya yeni bir kayıt ekleyebilirsiniz.'}
+                {filter === 'archived' ? strings.emptyArchivedDesc : strings.emptyScheduledDesc}
               </p>
               {filter === 'scheduled' ? (
                 <button
@@ -337,7 +487,7 @@ export function TodayView({
                   onClick={() => setFilter('all')}
                   className="text-sm font-medium text-forest hover:underline underline-offset-4"
                 >
-                  Tüm alışkanlıkları göster
+                  {strings.showAllHabits}
                 </button>
               ) : null}
             </div>
@@ -345,8 +495,9 @@ export function TodayView({
             <div className="space-y-8">
               {grouped.map((group) => (
                 <div key={group.slot}>
+                  {/* Removed "· X kayıt" count beside time-of-day title per user request */}
                   <h2 className="text-xs font-mono text-ink-muted pb-2 border-b border-paper-rule">
-                    {TIME_OF_DAY_LABELS[group.slot]} · {group.items.length} kayıt
+                    {strings.timeOfDay[group.slot]}
                   </h2>
 
                   <ul className="divide-y divide-paper-rule-soft">
@@ -358,7 +509,7 @@ export function TodayView({
                       const streak = calculateCurrentStreak(habit, logsMap, todayKey);
                       const scheduledToday = isHabitScheduledOnDate(habit, selectedDate);
                       const isEditingNum = editingNumericHabitId === habit.id;
-                      const isConfirmingDelete = confirmDeleteId === habit.id;
+                      const timeLabel = formatReminderTime(habit.reminderTime, settings.clockFormat);
 
                       return (
                         <li
@@ -366,7 +517,6 @@ export function TodayView({
                           className="group py-4 flex flex-col gap-2.5 transition-colors"
                         >
                           <div className="flex items-start justify-between gap-4">
-                            {/* Left: Check button + info */}
                             <div className="flex items-start gap-3.5 min-w-0 flex-1">
                               {habit.trackingType === 'boolean' && !habit.archived ? (
                                 <button
@@ -410,7 +560,7 @@ export function TodayView({
                                   </span>
                                   {!habit.archived && !scheduledToday ? (
                                     <span className="text-xs text-ink-muted">
-                                      (bugün planlı değil)
+                                      {strings.notScheduledBadge}
                                     </span>
                                   ) : null}
                                 </div>
@@ -420,14 +570,27 @@ export function TodayView({
                                   </p>
                                 ) : null}
                                 <p className="text-xs text-ink-muted mt-1.5 flex items-center gap-1.5 flex-wrap">
-                                  <span>{CATEGORY_LABELS[habit.category]}</span>
-                                  <span aria-hidden="true">·</span>
-                                  <span>{formatFrequencySummary(habit.frequencyDays)}</span>
+                                  <span>{strings.categories[habit.category]}</span>
+                                  {!isEveryDay(habit.frequencyDays) ? (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span>{formatFrequencySummary(habit.frequencyDays)}</span>
+                                    </>
+                                  ) : null}
+                                  {timeLabel ? (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="inline-flex items-center gap-1 font-mono tabular-nums text-lapis">
+                                        <Clock className="w-3 h-3" aria-hidden="true" />
+                                        {timeLabel}
+                                      </span>
+                                    </>
+                                  ) : null}
                                   {!habit.archived && streak > 0 ? (
                                     <>
                                       <span aria-hidden="true">·</span>
                                       <span className="font-mono text-forest tabular-nums">
-                                        {streak} gün seri
+                                        {streak} {strings.streakDays}
                                       </span>
                                     </>
                                   ) : null}
@@ -435,7 +598,6 @@ export function TodayView({
                               </div>
                             </div>
 
-                            {/* Right: Numeric controls or action icons */}
                             <div className="flex flex-col items-end gap-2 shrink-0">
                               {habit.trackingType === 'numeric' && !habit.archived ? (
                                 <div className="flex items-center gap-1">
@@ -458,13 +620,20 @@ export function TodayView({
 
                                   {isEditingNum ? (
                                     <input
-                                      type="number"
-                                      min={0}
-                                      step="any"
+                                      type="text"
+                                      inputMode="decimal"
                                       autoFocus
                                       aria-label={`${habit.title} değeri`}
                                       value={numericDraft}
-                                      onChange={(e) => setNumericDraft(e.target.value)}
+                                      placeholder="0"
+                                      onChange={(e) => {
+                                        const cleaned = e.target.value.replace(/[^0-9.,]/g, '');
+                                        const normalized =
+                                          cleaned.length > 1 && cleaned.startsWith('0') && cleaned[1] !== '.' && cleaned[1] !== ','
+                                            ? cleaned.replace(/^0+/, '') || '0'
+                                            : cleaned;
+                                        setNumericDraft(normalized);
+                                      }}
                                       onBlur={() => handleNumericCommit(habit)}
                                       onKeyDown={(e) => {
                                         if (e.key === 'Enter') handleNumericCommit(habit);
@@ -476,18 +645,18 @@ export function TodayView({
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        setNumericDraft(String(currentVal));
+                                        setNumericDraft(currentVal > 0 ? String(currentVal) : '');
                                         setEditingNumericHabitId(habit.id);
                                       }}
                                       title="Değeri doğrudan gir"
                                       className="min-w-[78px] h-10 px-2 rounded-md text-center font-mono text-xs tabular-nums text-ink hover:bg-paper-soft transition-colors"
                                     >
                                       <span className="font-medium text-sm">
-                                        {formatNumberTr(currentVal)}
+                                        {formatNumberLocale(currentVal, settings.language)}
                                       </span>
                                       <span className="text-ink-muted">
                                         {' '}
-                                        / {formatNumberTr(habit.targetValue)}
+                                        / {formatNumberLocale(habit.targetValue, settings.language)}
                                         {habit.unit ? ` ${habit.unit}` : ''}
                                       </span>
                                     </button>
@@ -511,7 +680,7 @@ export function TodayView({
                                 </div>
                               ) : null}
 
-                              <div className="flex items-center gap-1 opacity-100 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
+                              <div className="flex items-center gap-1 opacity-100 md:opacity-70 md:group-hover:opacity-100 md:group-focus-within:opacity-100 transition-opacity">
                                 <button
                                   type="button"
                                   onClick={() => onEditHabit(habit)}
@@ -536,32 +705,23 @@ export function TodayView({
                                     <Archive className="w-3.5 h-3.5" aria-hidden="true" />
                                   )}
                                 </button>
-                                {isConfirmingDelete ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setConfirmDeleteId(null);
-                                      onDeleteHabit(habit);
-                                    }}
-                                    className="px-2 h-8 text-xs font-medium text-white bg-rust rounded hover:opacity-90"
-                                  >
-                                    Sil
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteId(habit.id)}
-                                    aria-label={`Sil: ${habit.title}`}
-                                    className="w-8 h-8 inline-flex items-center justify-center rounded text-ink-muted hover:text-rust hover:bg-rust-tint transition-colors"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                                  </button>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDeleteDialogHabit({
+                                      habit,
+                                      permanent: !settings.trashEnabled,
+                                    })
+                                  }
+                                  aria-label={`Sil: ${habit.title}`}
+                                  className="w-8 h-8 inline-flex items-center justify-center rounded text-ink-muted hover:text-rust hover:bg-rust-tint transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
                               </div>
                             </div>
                           </div>
 
-                          {/* Thin hairline progress bar for numeric habits */}
                           {habit.trackingType === 'numeric' && !habit.archived ? (
                             <div className="ml-[58px] h-[3px] bg-paper-rule-soft overflow-hidden">
                               <div
@@ -582,28 +742,162 @@ export function TodayView({
           )}
         </section>
 
-        {/* Right margin rail: Daily completion ring, stats & weekly reflection note */}
-        <aside className="lg:col-span-4 space-y-8">
+        {/* Right margin rail: Pinned goals (between habits & summary), Daily summary, Song of the Day & weekly reflection note */}
+        <aside className="lg:col-span-4 space-y-6">
+          {pinnedGoals.length > 0 ? (
+            <div className="space-y-4">
+              {pinnedGoals.map((goal) => {
+                const linkedHabits = (goal.habitIds ?? [])
+                  .map((id) => activeHabits.find((h) => h.id === id))
+                  .filter((h): h is Habit => Boolean(h));
+                const slotIdx = getGoalSlotIndexForDate(goal, selectedDate);
+                const manualStage = (goal.cells?.[String(slotIdx)] ?? 0) as GoalStage;
+
+                let linkedPercent = 0;
+                if (linkedHabits.length > 0) {
+                  const ratioSum = linkedHabits.reduce(
+                    (sum, h) => sum + getHabitCompletionRatio(h, getLogForHabitDate(logsMap, h.id, selectedDate)),
+                    0
+                  );
+                  linkedPercent = Math.round((ratioSum / linkedHabits.length) * 100);
+                }
+
+                const displayStage =
+                  linkedHabits.length > 0 ? percentToGoalStage(linkedPercent) : manualStage;
+
+                function handleCyclePinnedToday() {
+                  const next = nextGoalStage(manualStage);
+                  const nextCells: Record<string, GoalStage> = { ...(goal.cells ?? {}) };
+                  if (next === 0) delete nextCells[String(slotIdx)];
+                  else nextCells[String(slotIdx)] = next;
+                  void onUpdateGoalCells(goal, nextCells);
+                }
+
+                return (
+                  <div key={goal.id} className="bg-paper-sheet border border-paper-rule p-5 space-y-3.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-mono text-amber-600">
+                          ∞ {strings.goalPeriods[goal.period]}
+                        </p>
+                        <h3 className="font-display text-lg font-medium text-ink leading-snug mt-0.5">
+                          {goal.title}
+                        </h3>
+                        <p className="font-display italic text-xs text-ink-secondary mt-0.5">
+                          “{goal.why}”
+                        </p>
+                      </div>
+                      <div className="shrink-0 flex flex-col items-center">
+                        <SunMoonGlyph stage={displayStage} size={34} />
+                        <span className="font-mono text-[10px] text-ink-muted tabular-nums mt-0.5">
+                          %{linkedHabits.length > 0 ? linkedPercent : manualStage}
+                        </span>
+                      </div>
+                    </div>
+
+                    {linkedHabits.length > 0 ? (
+                      <ul className="divide-y divide-paper-rule-soft border-t border-paper-rule-soft pt-2">
+                        {linkedHabits.map((h) => {
+                          const hLog = getLogForHabitDate(logsMap, h.id, selectedDate);
+                          const hDone = isHabitCompleted(h, hLog);
+                          const hRatio = Math.round(getHabitCompletionRatio(h, hLog) * 100);
+                          return (
+                            <li key={h.id} className="py-2 flex items-center justify-between gap-2">
+                              {h.trackingType === 'boolean' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleBoolean(h, selectedDate)}
+                                  className="flex items-center gap-2.5 text-left min-w-0 flex-1"
+                                >
+                                  <span
+                                    className={`w-6 h-6 rounded border shrink-0 flex items-center justify-center transition-colors ${
+                                      hDone
+                                        ? 'bg-forest border-forest text-white'
+                                        : 'bg-paper border-paper-rule text-transparent hover:border-forest'
+                                    }`}
+                                  >
+                                    <Check className="w-3.5 h-3.5" strokeWidth={2.5} aria-hidden="true" />
+                                  </span>
+                                  <span
+                                    className={`text-sm truncate ${
+                                      hDone ? 'line-through text-ink-muted' : 'text-ink'
+                                    }`}
+                                  >
+                                    {h.title}
+                                  </span>
+                                </button>
+                              ) : (
+                                <div className="flex items-center justify-between gap-2 min-w-0 flex-1">
+                                  <span className="text-sm text-ink truncate">{h.title}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next = computeNextNumericValue(
+                                        h,
+                                        hLog?.value ?? 0,
+                                        h.stepValue
+                                      );
+                                      onAdjustNumeric(h, selectedDate, next.value, next.completed);
+                                    }}
+                                    className="px-2 py-1 rounded border border-paper-rule bg-paper font-mono text-xs tabular-nums text-ink hover:border-forest shrink-0"
+                                  >
+                                    +{h.stepValue} {h.unit} ({hRatio}%)
+                                  </button>
+                                </div>
+                              )}
+                              <button
+                                type="button"
+                                title={strings.unlinkHabit}
+                                aria-label={`${strings.unlinkHabit}: ${h.title}`}
+                                onClick={() => {
+                                  const nextIds = (goal.habitIds ?? []).filter((id) => id !== h.id);
+                                  void onUpdateGoalMeta(goal.id, { habitIds: nextIds });
+                                }}
+                                className="w-6 h-6 inline-flex items-center justify-center rounded text-ink-muted hover:text-rust hover:bg-rust-tint shrink-0 transition-colors"
+                              >
+                                <Unlink className="w-3 h-3" aria-hidden="true" />
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleCyclePinnedToday}
+                        aria-label={`${goal.title} — ${strings.navToday}: ${strings.goalStages[manualStage]}`}
+                        className="w-full min-h-[54px] px-4 py-2.5 rounded-md border border-paper-rule bg-paper hover:border-amber-500 flex items-center justify-between gap-3 transition-colors"
+                      >
+                        <div className="text-left">
+                          <span className="block text-sm font-medium text-ink">
+                            {strings.navToday}
+                          </span>
+                          <span className="block text-xs text-ink-muted">
+                            {strings.goalStages[manualStage]}
+                          </span>
+                        </div>
+                        <SunMoonGlyph stage={manualStage} size={32} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+
           <div className="bg-paper-sheet border border-paper-rule p-6">
-            <p className="text-xs font-mono text-ink-muted mb-5">Günün özeti</p>
+            <p className="text-xs font-mono text-ink-muted mb-5">{strings.todaySummary}</p>
 
             <div className="flex items-center gap-5 pb-6 border-b border-paper-rule-soft">
               <div className="relative w-24 h-24 shrink-0">
                 <svg className="w-24 h-24 -rotate-90" viewBox="0 0 96 96" aria-hidden="true">
+                  <circle cx="48" cy="48" r={ringRadius} fill="none" stroke="var(--color-paper-rule-soft)" strokeWidth="6" />
                   <circle
                     cx="48"
                     cy="48"
                     r={ringRadius}
                     fill="none"
-                    stroke="#E9E3D8"
-                    strokeWidth="6"
-                  />
-                  <circle
-                    cx="48"
-                    cy="48"
-                    r={ringRadius}
-                    fill="none"
-                    stroke="#1B4332"
+                    stroke="var(--color-forest)"
                     strokeWidth="6"
                     strokeLinecap="round"
                     strokeDasharray={ringCircumference}
@@ -620,76 +914,238 @@ export function TodayView({
 
               <div className="space-y-1">
                 <p className="text-sm font-medium text-ink tabular-nums">
-                  {dailySummary.completedCount} / {dailySummary.scheduledCount} tamamlandı
+                  {dailySummary.completedCount} / {dailySummary.scheduledCount}
                 </p>
                 <p className="text-xs text-ink-muted leading-relaxed">
                   {dailySummary.scheduledCount === 0
-                    ? 'Planlı kayıt yok'
+                    ? strings.noScheduledToday
                     : dailySummary.ratePercent === 100
-                    ? 'Bugünkü tüm alışkanlıklar tamam.'
-                    : 'Sayısal hedeflerde kısmi ilerleme orana dahil edilir.'}
+                    ? strings.allCompleteToday
+                    : strings.partialProgressHint}
                 </p>
               </div>
             </div>
 
             <dl className="grid grid-cols-2 gap-4 pt-5">
               <div>
-                <dt className="text-xs text-ink-muted">Aktif alışkanlık</dt>
+                <dt className="text-xs text-ink-muted">{strings.activeHabits}</dt>
                 <dd className="font-mono text-2xl text-ink mt-1 tabular-nums">
                   {activeHabits.length}
                 </dd>
               </div>
               <div>
-                <dt className="text-xs text-ink-muted">En uzun seri</dt>
+                <dt className="text-xs text-ink-muted">{strings.longestStreak}</dt>
                 <dd className="font-mono text-2xl text-forest mt-1 tabular-nums">
                   {bestStreak}
-                  <span className="text-xs font-sans text-ink-muted ml-1">gün</span>
+                  <span className="text-xs font-sans text-ink-muted ml-1">{strings.dayUnit}</span>
                 </dd>
               </div>
             </dl>
           </div>
 
+          {/* Günün Müziği: in-app audio streaming + YouTube button on the side */}
+          <div className="bg-paper-sheet border border-paper-rule p-5">
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <span className="inline-flex items-center gap-1.5 text-xs font-mono text-ink-muted">
+                <Music className="w-3.5 h-3.5 text-lapis" aria-hidden="true" />
+                {strings.musicOfDay}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSongOffset((prev) => prev + 1)}
+                className="inline-flex items-center gap-1 text-xs text-ink-muted hover:text-ink transition-colors"
+                aria-label={strings.anotherSong}
+              >
+                <Shuffle className="w-3 h-3" aria-hidden="true" />
+                <span>{strings.anotherSong}</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-3">
+              {songPreview.artworkUrl ? (
+                <img
+                  src={songPreview.artworkUrl}
+                  alt={song.title}
+                  className="w-12 h-12 rounded-md object-cover border border-paper-rule shrink-0"
+                />
+              ) : (
+                <div
+                  aria-hidden="true"
+                  className="w-12 h-12 rounded-md bg-paper-soft border border-paper-rule flex items-center justify-center shrink-0"
+                >
+                  <Music className="w-5 h-5 text-ink-muted" />
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="font-display text-base font-medium text-ink leading-snug truncate">
+                  {song.title}
+                </p>
+                <p className="text-xs text-ink-secondary truncate">{song.artist}</p>
+                <p className="font-mono text-[11px] text-ink-muted tabular-nums mt-0.5">
+                  {song.year} · {song.era}
+                </p>
+              </div>
+            </div>
+
+            {songPreview.previewUrl ? (
+              <audio
+                ref={audioRef}
+                src={songPreview.previewUrl}
+                preload="none"
+                onTimeUpdate={(e) => {
+                  const el = e.currentTarget;
+                  if (el.duration > 0) {
+                    setAudioProgress(Math.min(100, (el.currentTime / el.duration) * 100));
+                  }
+                }}
+                onEnded={() => {
+                  setIsPlaying(false);
+                  setAudioProgress(0);
+                }}
+                onError={() => {
+                  setIsPlaying(false);
+                  setAudioError('Önizleme sesi yüklenemedi. YouTube ile dinleyebilirsiniz.');
+                }}
+              />
+            ) : null}
+
+            <div className="mt-4 pt-3 border-t border-paper-rule-soft flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={toggleAudioPlay}
+                disabled={previewLoading || !songPreview.previewUrl}
+                className="flex-1 inline-flex items-center justify-center gap-2 min-h-[38px] px-3 rounded-md bg-lapis text-white text-xs font-medium hover:opacity-90 disabled:opacity-45 transition-opacity"
+              >
+                {isPlaying ? (
+                  <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>
+                  {previewLoading
+                    ? strings.loadingAudio
+                    : !songPreview.previewUrl
+                    ? strings.noAudioFound
+                    : isPlaying
+                    ? strings.pause
+                    : strings.playInApp}
+                </span>
+              </button>
+
+              <a
+                href={getSongSearchUrl(song)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3 rounded-md border border-paper-rule bg-paper text-ink text-xs font-medium hover:bg-paper-soft transition-colors whitespace-nowrap shrink-0"
+              >
+                <span>YouTube</span>
+                <ExternalLink className="w-3 h-3" aria-hidden="true" />
+              </a>
+            </div>
+
+            {songPreview.previewUrl ? (
+              <div className="mt-2.5 h-[3px] w-full bg-paper-rule-soft rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-lapis transition-all duration-150"
+                  style={{ width: `${audioProgress}%` }}
+                />
+              </div>
+            ) : null}
+
+            {audioError ? (
+              <p className="mt-2 text-[11px] text-rust">{audioError}</p>
+            ) : null}
+          </div>
+
           <div className="border-t border-paper-rule pt-6">
             <div className="flex items-baseline justify-between gap-2 mb-1">
               <label htmlFor="weekly-reflection-note" className="font-display text-lg font-medium text-ink">
-                Haftalık notlar
+                {strings.weeklyNotes}
               </label>
-              <span className="text-[11px] font-mono text-ink-muted">
-                {reflectionSaving ? 'Kaydediliyor…' : reflectionSavedAt ? `Kaydedildi ${reflectionSavedAt}` : ''}
-              </span>
-            </div>
-            <p className="text-xs text-ink-muted mb-3">{formatWeekRange(weekStart)}</p>
-            <textarea
-              id="weekly-reflection-note"
-              rows={5}
-              maxLength={LIMITS.REFLECTION_MAX}
-              value={draftNote}
-              onChange={(e) => setDraftNote(e.target.value)}
-              onBlur={() => {
-                if (draftNote !== reflectionNote) {
-                  onSaveReflection(draftNote);
-                }
-              }}
-              placeholder="Bu hafta neler iyi gitti, hangi günler zorladı? Notlarınız haftalık AI değerlendirmesinde dikkate alınır."
-              className="w-full px-3.5 py-3 bg-paper-sheet border border-paper-rule rounded-md text-sm text-ink leading-relaxed placeholder:text-ink-muted/70 focus:outline-none focus:border-forest resize-y"
-            />
-            <div className="mt-2 flex items-center justify-between text-[11px] text-ink-muted">
-              <span className="font-mono tabular-nums">
-                {draftNote.length} / {LIMITS.REFLECTION_MAX}
-              </span>
-              {draftNote !== reflectionNote ? (
-                <button
-                  type="button"
-                  onClick={() => onSaveReflection(draftNote)}
-                  className="text-forest font-medium hover:underline underline-offset-2"
-                >
-                  Notu kaydet
-                </button>
-              ) : null}
+            <span className="text-[11px] font-mono text-ink-muted">
+              {reflectionSaving
+                ? strings.saving
+                : reflectionSavedAt
+                ? `${strings.savedAt} ${reflectionSavedAt}`
+                : ''}
+            </span>
+          </div>
+          <p className="text-xs text-ink-muted mb-3">{formatWeekRange(weekStart, settings.language)}</p>
+          <textarea
+            id="weekly-reflection-note"
+            rows={4}
+            maxLength={LIMITS.REFLECTION_MAX}
+            value={draftNote}
+            onChange={(e) => setDraftNote(e.target.value)}
+            onBlur={() => {
+              if (draftNote !== reflectionNote) {
+                onSaveReflection(draftNote);
+              }
+            }}
+            placeholder={strings.weeklyNotesPlaceholder}
+            className="w-full px-3.5 py-3 bg-paper-sheet border border-paper-rule rounded-md text-sm text-ink leading-relaxed placeholder:text-ink-muted/70 focus:outline-none focus:border-forest resize-y"
+          />
+          <div className="mt-2 flex items-center justify-between text-[11px] text-ink-muted">
+            <span className="font-mono tabular-nums">
+              {draftNote.length} / {LIMITS.REFLECTION_MAX}
+            </span>
+            {draftNote !== reflectionNote ? (
+              <button
+                type="button"
+                onClick={() => onSaveReflection(draftNote)}
+                className="text-forest font-medium hover:underline underline-offset-2"
+              >
+                {strings.save}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </aside>
+    </div>
+
+    {/* Explicit delete confirmation modal */}
+    {deleteDialogHabit ? (
+      <div
+        className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="delete-confirm-title"
+        onClick={() => setDeleteDialogHabit(null)}
+      >
+          <div
+            className="w-full max-w-md bg-paper-sheet border border-paper-rule rounded-lg p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 id="delete-confirm-title" className="font-display text-xl font-medium text-ink">
+              {strings.confirmDeleteTitle}
+            </h2>
+            <p className="text-sm text-ink-secondary leading-relaxed">
+              <strong className="text-ink font-medium">{deleteDialogHabit.habit.title}</strong> —{' '}
+              {deleteDialogHabit.permanent || !settings.trashEnabled
+                ? strings.confirmDeletePermanent
+                : strings.confirmDeleteMoveTrash}
+            </p>
+            <div className="pt-2 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDeleteDialogHabit(null)}
+                className="min-h-[42px] px-4 text-sm text-ink-secondary border border-paper-rule bg-paper rounded-md hover:bg-paper-soft"
+              >
+                {strings.cancel}
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                className="min-h-[42px] px-4 text-sm font-medium text-white bg-rust rounded-md hover:opacity-90"
+              >
+                {deleteDialogHabit.permanent || !settings.trashEnabled
+                  ? strings.deletePermanently
+                  : strings.moveToTrash}
+              </button>
             </div>
           </div>
-        </aside>
-      </div>
+        </div>
+      ) : null}
     </div>
   );
 }

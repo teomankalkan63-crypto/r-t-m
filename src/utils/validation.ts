@@ -1,8 +1,14 @@
 import type {
+  ClockFormat,
+  GoalPeriod,
   HabitCategory,
   HabitFormInput,
+  LanguageCode,
+  ReviewIncludedHabit,
+  ReviewPeriod,
   ReviewRecommendation,
   SuggestedHabitTemplate,
+  ThemeMode,
   TimeOfDay,
   TrackingType,
 } from '../types';
@@ -12,6 +18,7 @@ export const LIMITS = {
   ID_MAX: 128,
   ID_PATTERN: /^[a-zA-Z0-9_-]+$/,
   DATE_PATTERN: /^\d{4}-\d{2}-\d{2}$/,
+  TIME_PATTERN: /^([01]\d|2[0-3]):[0-5]\d$/,
   DISPLAY_NAME_MAX: 80,
   TITLE_MIN: 1,
   TITLE_MAX: 80,
@@ -29,8 +36,14 @@ export const LIMITS = {
   REVIEW_SUMMARY_MAX: 1000,
   REVIEW_LIST_MAX: 5,
   REVIEW_ITEM_MAX: 300,
+  REVIEW_QUOTE_MAX: 260,
+  REVIEW_HABITS_MAX: 40,
   REC_TITLE_MAX: 100,
   REC_RATIONALE_MAX: 300,
+  GOAL_WHY_MAX: 180,
+  GOAL_CELLS_MAX: 52,
+  LETTER_TITLE_MAX: 100,
+  LETTER_CONTENT_MAX: 4000,
 } as const;
 
 export const VALID_CATEGORIES: HabitCategory[] = [
@@ -50,6 +63,28 @@ export const VALID_TIME_OF_DAY: TimeOfDay[] = [
 
 export const VALID_TRACKING_TYPES: TrackingType[] = ['boolean', 'numeric'];
 
+export const VALID_LANGUAGES: LanguageCode[] = [
+  'tr',
+  'en',
+  'es',
+  'fr',
+  'de',
+  'pt',
+  'ru',
+  'ar',
+  'zh',
+  'ja',
+  'hi',
+];
+
+export const VALID_CLOCK_FORMATS: ClockFormat[] = ['24h', '12h'];
+
+export const VALID_THEME_MODES: ThemeMode[] = ['light', 'dark', 'system'];
+
+export const VALID_REVIEW_PERIODS: ReviewPeriod[] = ['daily', 'weekly', 'yearly'];
+
+export const VALID_GOAL_PERIODS: GoalPeriod[] = ['weekly', 'monthly', 'yearly'];
+
 export function truncateText(input: string, maxLength: number): string {
   return input.trim().slice(0, maxLength);
 }
@@ -60,6 +95,10 @@ export function isValidId(id: string): boolean {
 
 export function isValidDateKey(dateKey: string): boolean {
   return dateKey.length === 10 && LIMITS.DATE_PATTERN.test(dateKey);
+}
+
+export function isValidReminderTime(time: string): boolean {
+  return time === '' || LIMITS.TIME_PATTERN.test(time);
 }
 
 export function makeLogId(habitId: string, dateKey: string): string {
@@ -87,6 +126,7 @@ export function validateHabitInput(input: HabitFormInput): HabitValidationResult
   const title = input.title.trim();
   const description = input.description.trim();
   const unit = input.unit.trim();
+  const reminderTime = (input.reminderTime ?? '').trim();
 
   if (title.length < LIMITS.TITLE_MIN) {
     errors.title = 'Alışkanlık adı zorunludur.';
@@ -96,6 +136,10 @@ export function validateHabitInput(input: HabitFormInput): HabitValidationResult
 
   if (description.length > LIMITS.DESCRIPTION_MAX) {
     errors.description = `En fazla ${LIMITS.DESCRIPTION_MAX} karakter olabilir.`;
+  }
+
+  if (!isValidReminderTime(reminderTime)) {
+    errors.reminderTime = 'Geçerli bir saat seçin.';
   }
 
   const category = VALID_CATEGORIES.includes(input.category) ? input.category : 'Kisisel';
@@ -151,6 +195,7 @@ export function validateHabitInput(input: HabitFormInput): HabitValidationResult
       stepValue,
       unit: cleanUnit,
       frequencyDays: uniqueDays,
+      reminderTime,
     },
   };
 }
@@ -219,4 +264,58 @@ export function sanitizeRecommendations(raw: unknown): ReviewRecommendation[] {
     results.push(suggestedHabit ? { title, rationale, suggestedHabit } : { title, rationale });
   }
   return results;
+}
+
+export function sanitizeIncludedHabits(raw: ReviewIncludedHabit[] | undefined): ReviewIncludedHabit[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, LIMITS.REVIEW_HABITS_MAX).map((h) => ({
+    title: truncateText(h.title || '', LIMITS.TITLE_MAX),
+    loggedText: truncateText(h.loggedText || '', 80),
+    ratio: Math.round(clampNumericValue(h.ratio, 0, 100)),
+  })).filter((h) => h.title.length > 0);
+}
+
+/**
+ * Sayısal input alanlarında baştaki "0" sorununu önlemek için metin değerini güvenli ayrıştırır.
+ * Boş/geçersiz girdi gelirse NaN döndürür; böylece kullanıcı rahatça silip yeni sayı yazabilir.
+ */
+export function parseNumericDraft(draft: string): number {
+  const normalized = draft.trim().replace(',', '.');
+  if (normalized === '') return Number.NaN;
+  return Number(normalized);
+}
+
+/**
+ * 24 saatlik "HH:mm" stringini kullanıcının 12/24 saat tercihine göre formatlar.
+ */
+export function formatReminderTime(time: string | undefined, format: ClockFormat): string {
+  if (!time || !LIMITS.TIME_PATTERN.test(time)) return '';
+  const [hStr, mStr] = time.split(':');
+  const h24 = Number(hStr);
+  if (format === '24h') {
+    return `${hStr}:${mStr}`;
+  }
+  const period = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${h12}:${mStr} ${period}`;
+}
+
+export function to24HourTime(hour12: number, minute: number, period: 'AM' | 'PM'): string {
+  const safeMin = Math.min(59, Math.max(0, Math.floor(minute)));
+  const safeH12 = Math.min(12, Math.max(1, Math.floor(hour12)));
+  let h24 = safeH12 % 12;
+  if (period === 'PM') h24 += 12;
+  return `${String(h24).padStart(2, '0')}:${String(safeMin).padStart(2, '0')}`;
+}
+
+export function from24HourTime(time: string): { hour12: number; minute: number; period: 'AM' | 'PM' } {
+  if (!LIMITS.TIME_PATTERN.test(time)) {
+    return { hour12: 8, minute: 0, period: 'AM' };
+  }
+  const [hStr, mStr] = time.split(':');
+  const h24 = Number(hStr);
+  const minute = Number(mStr);
+  const period: 'AM' | 'PM' = h24 >= 12 ? 'PM' : 'AM';
+  const hour12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return { hour12, minute, period };
 }

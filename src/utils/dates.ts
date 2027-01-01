@@ -1,3 +1,5 @@
+import type { LanguageCode } from '../types';
+
 const TURKISH_MONTHS = [
   'Ocak',
   'Şubat',
@@ -24,6 +26,24 @@ const TURKISH_DAYS = [
 ];
 
 const TURKISH_DAYS_SHORT = ['Paz', 'Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt'];
+
+const LOCALE_MAP: Record<LanguageCode, string> = {
+  tr: 'tr-TR',
+  en: 'en-US',
+  es: 'es-ES',
+  fr: 'fr-FR',
+  de: 'de-DE',
+  pt: 'pt-BR',
+  ru: 'ru-RU',
+  ar: 'ar-SA',
+  zh: 'zh-CN',
+  ja: 'ja-JP',
+  hi: 'hi-IN',
+};
+
+export function getIntlLocale(lang: LanguageCode = 'tr'): string {
+  return LOCALE_MAP[lang] ?? 'tr-TR';
+}
 
 function pad2(num: number): string {
   return String(num).padStart(2, '0');
@@ -62,37 +82,109 @@ export function getWeekDates(weekStartKey: string): string[] {
   return Array.from({ length: 7 }, (_, i) => addDays(weekStartKey, i));
 }
 
-export function getShortDayLabel(dateKey: string): string {
-  return TURKISH_DAYS_SHORT[getDayOfWeek(dateKey)];
-}
-
-export function getFullDayLabel(dateKey: string): string {
-  return TURKISH_DAYS[getDayOfWeek(dateKey)];
-}
-
-export function formatEditorialDate(dateKey: string): string {
+export function getShortDayLabel(dateKey: string, lang: LanguageCode = 'tr'): string {
   const d = parseDateKey(dateKey);
-  return `${d.getDate()} ${TURKISH_MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+  if (lang === 'tr') return TURKISH_DAYS_SHORT[d.getDay()];
+  try {
+    return new Intl.DateTimeFormat(getIntlLocale(lang), { weekday: 'short' }).format(d);
+  } catch {
+    return TURKISH_DAYS_SHORT[d.getDay()];
+  }
 }
 
-export function formatDayMonth(dateKey: string): string {
+export function getFullDayLabel(dateKey: string, lang: LanguageCode = 'tr'): string {
   const d = parseDateKey(dateKey);
-  return `${d.getDate()} ${TURKISH_MONTHS[d.getMonth()]}`;
+  if (lang === 'tr') return TURKISH_DAYS[d.getDay()];
+  try {
+    return new Intl.DateTimeFormat(getIntlLocale(lang), { weekday: 'long' }).format(d);
+  } catch {
+    return TURKISH_DAYS[d.getDay()];
+  }
 }
 
-export function formatWeekRange(weekStartKey: string): string {
+export function formatEditorialDate(dateKey: string, lang: LanguageCode = 'tr'): string {
+  const d = parseDateKey(dateKey);
+  if (lang === 'tr') return `${d.getDate()} ${TURKISH_MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+  try {
+    return new Intl.DateTimeFormat(getIntlLocale(lang), {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    }).format(d);
+  } catch {
+    return `${d.getDate()} ${TURKISH_MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+  }
+}
+
+export function formatDayMonth(dateKey: string, lang: LanguageCode = 'tr'): string {
+  const d = parseDateKey(dateKey);
+  if (lang === 'tr') return `${d.getDate()} ${TURKISH_MONTHS[d.getMonth()]}`;
+  try {
+    return new Intl.DateTimeFormat(getIntlLocale(lang), {
+      day: 'numeric',
+      month: 'long',
+    }).format(d);
+  } catch {
+    return `${d.getDate()} ${TURKISH_MONTHS[d.getMonth()]}`;
+  }
+}
+
+export function formatWeekRange(weekStartKey: string, lang: LanguageCode = 'tr'): string {
   const endKey = addDays(weekStartKey, 6);
   const start = parseDateKey(weekStartKey);
   const end = parseDateKey(endKey);
-  if (start.getMonth() === end.getMonth() && start.getFullYear() === end.getFullYear()) {
-    return `${start.getDate()}–${end.getDate()} ${TURKISH_MONTHS[end.getMonth()]} ${end.getFullYear()}`;
+  if (lang === 'tr') {
+    if (start.getMonth() === end.getMonth() && start.getFullYear() === end.getFullYear()) {
+      return `${start.getDate()}–${end.getDate()} ${TURKISH_MONTHS[end.getMonth()]} ${end.getFullYear()}`;
+    }
+    if (start.getFullYear() === end.getFullYear()) {
+      return `${start.getDate()} ${TURKISH_MONTHS[start.getMonth()]} – ${end.getDate()} ${TURKISH_MONTHS[end.getMonth()]} ${end.getFullYear()}`;
+    }
+    return `${formatEditorialDate(weekStartKey, 'tr')} – ${formatEditorialDate(endKey, 'tr')}`;
   }
-  if (start.getFullYear() === end.getFullYear()) {
-    return `${start.getDate()} ${TURKISH_MONTHS[start.getMonth()]} – ${end.getDate()} ${TURKISH_MONTHS[end.getMonth()]} ${end.getFullYear()}`;
-  }
-  return `${formatEditorialDate(weekStartKey)} – ${formatEditorialDate(endKey)}`;
+  return `${formatDayMonth(weekStartKey, lang)} – ${formatEditorialDate(endKey, lang)}`;
 }
 
 export function getDayNumber(dateKey: string): number {
   return parseDateKey(dateKey).getDate();
+}
+
+export function addOneYear(dateKey: string): string {
+  const d = parseDateKey(dateKey);
+  const targetYear = d.getFullYear() + 1;
+  const month = d.getMonth();
+  const day = d.getDate();
+  const result = new Date(targetYear, month, day, 12, 0, 0, 0);
+  // Clamp Feb 29 -> Feb 28 in non-leap years instead of rolling into March 1
+  if (result.getMonth() !== month) {
+    result.setDate(0);
+  }
+  return formatDateKey(result);
+}
+
+export function daysBetween(startDateKey: string, endDateKey: string): number {
+  const s = parseDateKey(startDateKey).getTime();
+  const e = parseDateKey(endDateKey).getTime();
+  return Math.round((e - s) / 86_400_000);
+}
+
+export function getYearRange(referenceDateKey: string): { start: string; end: string; year: number } {
+  const year = parseDateKey(referenceDateKey).getFullYear();
+  return {
+    year,
+    start: `${year}-01-01`,
+    end: `${year}-12-31`,
+  };
+}
+
+export function getDatesInRange(startKey: string, endKey: string): string[] {
+  const result: string[] = [];
+  let cursor = startKey;
+  let guard = 0;
+  while (cursor <= endKey && guard < 370) {
+    result.push(cursor);
+    cursor = addDays(cursor, 1);
+    guard += 1;
+  }
+  return result;
 }

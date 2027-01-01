@@ -104,6 +104,14 @@ function validateReviewRequestBody(body: unknown): { ok: true; data: WeeklyRevie
     return { ok: false, error: 'Değerlendirme oluşturmak için en az bir aktif alışkanlık gerekiyor.' };
   }
 
+  const period =
+    b.period === 'daily' || b.period === 'yearly' ? b.period : 'weekly';
+  const language =
+    typeof b.language === 'string' &&
+    ['tr', 'en', 'es', 'fr', 'de', 'pt', 'ru', 'ar', 'zh', 'ja', 'hi'].includes(b.language)
+      ? (b.language as WeeklyReviewRequestPayload['language'])
+      : 'tr';
+
   const habits = b.habits.slice(0, 40).map((item) => {
     const h = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
     return {
@@ -112,11 +120,11 @@ function validateReviewRequestBody(body: unknown): { ok: true; data: WeeklyRevie
       trackingType: (h.trackingType === 'numeric' ? 'numeric' : 'boolean') as 'boolean' | 'numeric',
       targetValue: Number(h.targetValue) || 1,
       unit: String(h.unit ?? '').slice(0, 24),
-      scheduledDays: Math.max(0, Math.min(7, Number(h.scheduledDays) || 0)),
-      completedDays: Math.max(0, Math.min(7, Number(h.completedDays) || 0)),
+      scheduledDays: Math.max(0, Math.min(366, Number(h.scheduledDays) || 0)),
+      completedDays: Math.max(0, Math.min(366, Number(h.completedDays) || 0)),
       averageRatio: Math.max(0, Math.min(100, Number(h.averageRatio) || 0)),
       currentStreak: Math.max(0, Math.min(3650, Number(h.currentStreak) || 0)),
-      totalValueLogged: Math.max(0, Math.min(10000000, Number(h.totalValueLogged) || 0)),
+      totalValueLogged: Math.max(0, Math.min(100000000, Number(h.totalValueLogged) || 0)),
     };
   });
 
@@ -136,11 +144,13 @@ function validateReviewRequestBody(body: unknown): { ok: true; data: WeeklyRevie
   return {
     ok: true,
     data: {
+      period,
+      language,
       weekStart: b.weekStart,
       weekEnd: b.weekEnd,
       completionRate: Math.max(0, Math.min(100, Number(b.completionRate) || 0)),
-      totalScheduled: Math.max(0, Math.min(1000, Number(b.totalScheduled) || 0)),
-      totalCompleted: Math.max(0, Math.min(1000, Number(b.totalCompleted) || 0)),
+      totalScheduled: Math.max(0, Math.min(20000, Number(b.totalScheduled) || 0)),
+      totalCompleted: Math.max(0, Math.min(20000, Number(b.totalCompleted) || 0)),
       reflectionNote: typeof b.reflectionNote === 'string' ? b.reflectionNote.slice(0, 1200) : '',
       habits,
       dailyRates,
@@ -232,6 +242,65 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  const musicCache = new Map<string, { data: Record<string, string | null>; expiresAt: number }>();
+
+  app.get('/api/music/preview', async (req: Request, res: Response) => {
+    const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (!rawQuery || rawQuery.length > 140) {
+      res.status(400).json({ error: 'Geçerli bir şarkı araması gerekli.' });
+      return;
+    }
+
+    const cacheKey = rawQuery.toLowerCase();
+    const cached = musicCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json(cached.data);
+      return;
+    }
+
+    try {
+      const apiUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(rawQuery)}&entity=song&limit=5&country=TR`;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      const upstream = await fetch(apiUrl, { signal: controller.signal });
+      clearTimeout(timeout);
+
+      if (!upstream.ok) {
+        res.status(502).json({ error: 'Müzik önizlemesi alınamadı.' });
+        return;
+      }
+
+      const json = (await upstream.json()) as {
+        results?: {
+          previewUrl?: string;
+          artworkUrl100?: string;
+          trackViewUrl?: string;
+          trackName?: string;
+          artistName?: string;
+        }[];
+      };
+
+      const match = (json.results ?? []).find(
+        (r) => typeof r.previewUrl === 'string' && r.previewUrl.startsWith('https://')
+      );
+
+      const data = {
+        previewUrl: match?.previewUrl ?? null,
+        artworkUrl:
+          typeof match?.artworkUrl100 === 'string' && match.artworkUrl100.startsWith('https://')
+            ? match.artworkUrl100
+            : null,
+        trackName: match?.trackName ?? null,
+        artistName: match?.artistName ?? null,
+      };
+
+      musicCache.set(cacheKey, { data, expiresAt: Date.now() + 6 * 60 * 60 * 1000 });
+      res.json(data);
+    } catch {
+      res.status(502).json({ error: 'Müzik servisine bağlanılamadı.' });
+    }
+  });
+
   app.post('/api/ai/weekly-review', verifyFirebaseToken, async (req: AuthenticatedRequest, res: Response) => {
     const ai = getGeminiClient();
     if (!ai) {
@@ -248,11 +317,17 @@ async function startServer() {
     }
 
     const stats = validation.data;
+    const periodLabel =
+      stats.period === 'daily'
+        ? 'günlük'
+        : stats.period === 'yearly'
+        ? 'yıllık'
+        : 'haftalık';
     const habitLines = stats.habits
       .map((h) => {
         const targetInfo =
           h.trackingType === 'numeric'
-            ? ` (sayısal hedef: günlük ${h.targetValue} ${h.unit}, haftalık toplam kaydedilen: ${h.totalValueLogged} ${h.unit})`
+            ? ` (sayısal hedef: günlük ${h.targetValue} ${h.unit}, bu dönem toplam kaydedilen: ${h.totalValueLogged} ${h.unit})`
             : ' (onay kutusu)';
         return `- ${h.title} [${h.category}]${targetInfo}: ${h.completedDays}/${h.scheduledDays} gün tamamlandı, ortalama oran %${h.averageRatio}, aktif seri ${h.currentStreak} gün`;
       })
@@ -263,25 +338,25 @@ async function startServer() {
       .join('\n');
 
     const prompt = [
-      `Hafta: ${stats.weekStart} — ${stats.weekEnd}`,
-      `Genel haftalık tamamlama oranı: %${stats.completionRate} (${stats.totalCompleted}/${stats.totalScheduled})`,
-      '',
-      'Günlük dağılım:',
-      dayLines,
+      `Dönem türü: ${periodLabel} (${stats.weekStart} — ${stats.weekEnd})`,
+      `Yanıt dili kodu: ${stats.language ?? 'tr'}`,
+      `Genel tamamlama oranı: %${stats.completionRate} (${stats.totalCompleted}/${stats.totalScheduled})`,
+      dayLines ? '\nGünlük dağılım:\n' + dayLines : '',
       '',
       'Alışkanlık bazlı veriler:',
       habitLines,
       '',
       stats.reflectionNote
-        ? `Kullanıcının bu haftaya dair ajanda notu:\n"${stats.reflectionNote}"`
-        : 'Kullanıcı bu hafta ek bir ajanda notu yazmadı.',
-    ].join('\n');
+        ? `Kullanıcının ajanda notu:\n"${stats.reflectionNote}"`
+        : 'Kullanıcı bu dönem ek bir ajanda notu yazmadı.',
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     try {
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
-        system_instruction:
-          'Sen Ritim adlı sakin, defter estetiğine sahip Türkçe bir alışkanlık ajandasının haftalık değerlendirme editörüsün. Verilere sadık kalarak sıcak, gerçekçi, abartısız ve uygulanabilir bir Türkçe değerlendirme yaz. Asla klişe motivasyon sloganları veya ünlem yağmuru kullanma. Başlık, özet, güçlü yönler, aksayan noktalar ve 3 somut öneri üret. Önerilerde mevcut listeyi gereksiz şişirmeden küçük, sürdürülebilir bir iyileştirmeye odaklan.',
+        system_instruction: `Sen Ritim adlı sakin, defter estetiğine sahip bir alışkanlık ajandasının ${periodLabel} değerlendirme editörüsün. Yanıtını mutlaka "${stats.language ?? 'tr'}" dil kodunda yaz. Verilere sadık kalarak sıcak, gerçekçi, abartısız ve uygulanabilir bir değerlendirme üret. Klişe sloganlar veya ünlem yağmuru kullanma. Başlık, özet, güçlü yönler, aksayan noktalar ve 3 somut öneri ver.`,
         input: prompt,
         store: false,
         generation_config: {

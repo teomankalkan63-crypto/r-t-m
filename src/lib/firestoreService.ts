@@ -15,10 +15,18 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import type {
+  Goal,
+  GoalPeriod,
+  GoalStage,
+  FutureLetter,
   Habit,
   HabitFormInput,
   HabitLog,
+  ReviewIncludedHabit,
+  ReviewPeriod,
   SuggestedHabitTemplate,
+  UserProfile,
+  UserSettings,
   WeeklyReflection,
   WeeklyReview,
 } from '../types';
@@ -26,6 +34,7 @@ import {
   clampNumericValue,
   LIMITS,
   makeLogId,
+  sanitizeIncludedHabits,
   sanitizeRecommendations,
   sanitizeReflectionNote,
   truncateText,
@@ -38,25 +47,42 @@ function generateSafeId(prefix: string): string {
   return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
 }
 
-export async function ensureUserProfile(user: User): Promise<void> {
+export async function ensureUserProfile(user: User): Promise<UserProfile | null> {
   const path = `users/${user.uid}`;
   const ref = doc(db, path);
   try {
     const snap = await getDoc(ref);
-    const displayName = truncateText(user.displayName || user.email?.split('@')[0] || 'Ritim Kullanıcısı', LIMITS.DISPLAY_NAME_MAX) || 'Ritim Kullanıcısı';
+    const displayName =
+      truncateText(user.displayName || user.email?.split('@')[0] || 'Ritim Kullanıcısı', LIMITS.DISPLAY_NAME_MAX) ||
+      'Ritim Kullanıcısı';
     const email = user.email ? truncateText(user.email, 160) : undefined;
 
     if (!snap.exists()) {
-      await setDoc(ref, {
+      const profile = {
+        uid: user.uid,
+        displayName,
+        ...(email ? { email } : {}),
+        weekStartsOn: 1 as const,
+        language: 'tr' as const,
+        clockFormat: '24h' as const,
+        trashEnabled: true,
+        theme: 'light' as const,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(ref, profile);
+      return {
         uid: user.uid,
         displayName,
         ...(email ? { email } : {}),
         weekStartsOn: 1,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+        language: 'tr',
+        clockFormat: '24h',
+        trashEnabled: true,
+        theme: 'light',
+      };
     } else {
-      const current = snap.data();
+      const current = snap.data() as UserProfile;
       const needsUpdate = current.displayName !== displayName || (email && current.email !== email);
       if (needsUpdate) {
         await updateDoc(ref, {
@@ -65,9 +91,29 @@ export async function ensureUserProfile(user: User): Promise<void> {
           updatedAt: serverTimestamp(),
         });
       }
+      return {
+        ...current,
+        displayName,
+        ...(email ? { email } : {}),
+      };
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveUserSettings(uid: string, settings: UserSettings): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, path), {
+      language: settings.language,
+      clockFormat: settings.clockFormat,
+      trashEnabled: settings.trashEnabled,
+      theme: settings.theme,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -77,11 +123,7 @@ export function subscribeHabits(
   onError: (err: Error) => void
 ): Unsubscribe {
   const path = `users/${uid}/habits`;
-  const q = query(
-    collection(db, path),
-    where('ownerId', '==', uid),
-    limit(100)
-  );
+  const q = query(collection(db, path), where('ownerId', '==', uid), limit(150));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -107,11 +149,7 @@ export function subscribeLogsInRange(
   onError: (err: Error) => void
 ): Unsubscribe {
   const path = `users/${uid}/logs`;
-  const q = query(
-    collection(db, path),
-    where('ownerId', '==', uid),
-    limit(500)
-  );
+  const q = query(collection(db, path), where('ownerId', '==', uid), limit(1000));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -162,16 +200,60 @@ export function subscribeReviews(
   onError: (err: Error) => void
 ): Unsubscribe {
   const path = `users/${uid}/reviews`;
-  const q = query(
-    collection(db, path),
-    where('ownerId', '==', uid),
-    limit(50)
-  );
+  const q = query(collection(db, path), where('ownerId', '==', uid), limit(80));
   return onSnapshot(
     q,
     (snapshot) => {
       const list = snapshot.docs.map((d) => d.data() as WeeklyReview);
       list.sort((a, b) => b.weekStart.localeCompare(a.weekStart) || b.id.localeCompare(a.id));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped as Error);
+      }
+    }
+  );
+}
+
+export function subscribeGoals(
+  uid: string,
+  onData: (goals: Goal[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = `users/${uid}/goals`;
+  const q = query(collection(db, path), where('ownerId', '==', uid), limit(60));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs.map((d) => d.data() as Goal);
+      list.sort((a, b) => b.createdDate.localeCompare(a.createdDate) || b.id.localeCompare(a.id));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        onError(wrapped as Error);
+      }
+    }
+  );
+}
+
+export function subscribeLetters(
+  uid: string,
+  onData: (letters: FutureLetter[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const path = `users/${uid}/letters`;
+  const q = query(collection(db, path), where('ownerId', '==', uid), limit(80));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list = snapshot.docs.map((d) => d.data() as FutureLetter);
+      list.sort((a, b) => a.unlockDate.localeCompare(b.unlockDate) || b.id.localeCompare(a.id));
       onData(list);
     },
     (error) => {
@@ -210,7 +292,10 @@ export async function createHabit(
       stepValue: s.stepValue,
       unit: s.unit,
       frequencyDays: s.frequencyDays,
+      reminderTime: s.reminderTime,
       archived: false,
+      inTrash: false,
+      deletedDate: '',
       order: Math.min(LIMITS.ORDER_MAX, Math.max(0, Math.floor(order))),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -242,7 +327,10 @@ export async function seedStarterHabits(
       stepValue: tpl.trackingType === 'numeric' ? clampNumericValue(tpl.stepValue, 0.1, LIMITS.STEP_MAX) : 1,
       unit: tpl.trackingType === 'numeric' ? truncateText(tpl.unit, LIMITS.UNIT_MAX) : '',
       frequencyDays: tpl.frequencyDays.slice(0, 7),
+      reminderTime: '',
       archived: false,
+      inTrash: false,
+      deletedDate: '',
       order: Math.min(LIMITS.ORDER_MAX, startOrder + idx),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -280,6 +368,7 @@ export async function updateHabitDetails(
       stepValue: s.stepValue,
       unit: s.unit,
       frequencyDays: s.frequencyDays,
+      reminderTime: s.reminderTime,
       order: Math.min(LIMITS.ORDER_MAX, Math.max(0, Math.floor(order))),
       updatedAt: serverTimestamp(),
     });
@@ -297,6 +386,24 @@ export async function setHabitArchived(
   try {
     await updateDoc(doc(db, path), {
       archived,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function setHabitInTrash(
+  uid: string,
+  habitId: string,
+  inTrash: boolean,
+  deletedDate = ''
+): Promise<void> {
+  const path = `users/${uid}/habits/${habitId}`;
+  try {
+    await updateDoc(doc(db, path), {
+      inTrash,
+      deletedDate: inTrash ? deletedDate : '',
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -380,18 +487,21 @@ export async function saveWeeklyReview(
   payload: {
     weekStart: string;
     weekEnd: string;
+    period?: ReviewPeriod;
     completionRate: number;
     headline: string;
     summary: string;
     wins: string[];
     frictionPoints: string[];
     recommendations: unknown[];
+    motivationQuote?: string;
+    includedHabits?: ReviewIncludedHabit[];
   }
 ): Promise<WeeklyReview> {
   const reviewId = generateSafeId('rv');
   const path = `users/${uid}/reviews/${reviewId}`;
 
-  const headline = truncateText(payload.headline, LIMITS.REVIEW_HEADLINE_MAX) || 'Haftalık Değerlendirme';
+  const headline = truncateText(payload.headline, LIMITS.REVIEW_HEADLINE_MAX) || 'Değerlendirme';
   const summary = truncateText(payload.summary, LIMITS.REVIEW_SUMMARY_MAX) || 'Özet oluşturulamadı.';
   const wins = payload.wins
     .filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
@@ -403,6 +513,11 @@ export async function saveWeeklyReview(
     .map((f) => truncateText(f, LIMITS.REVIEW_ITEM_MAX));
   const recommendations = sanitizeRecommendations(payload.recommendations);
   const completionRate = clampNumericValue(payload.completionRate, 0, 100);
+  const period: ReviewPeriod = payload.period ?? 'weekly';
+  const motivationQuote = payload.motivationQuote
+    ? truncateText(payload.motivationQuote, LIMITS.REVIEW_QUOTE_MAX)
+    : '';
+  const includedHabits = sanitizeIncludedHabits(payload.includedHabits);
 
   try {
     await setDoc(doc(db, path), {
@@ -410,12 +525,15 @@ export async function saveWeeklyReview(
       ownerId: uid,
       weekStart: payload.weekStart,
       weekEnd: payload.weekEnd,
+      period,
       headline,
       summary,
       wins,
       frictionPoints,
       recommendations,
       completionRate,
+      motivationQuote,
+      includedHabits,
       createdAt: serverTimestamp(),
     });
     return {
@@ -423,12 +541,15 @@ export async function saveWeeklyReview(
       ownerId: uid,
       weekStart: payload.weekStart,
       weekEnd: payload.weekEnd,
+      period,
       headline,
       summary,
       wins,
       frictionPoints,
       recommendations,
       completionRate,
+      motivationQuote,
+      includedHabits,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -437,6 +558,155 @@ export async function saveWeeklyReview(
 
 export async function deleteWeeklyReview(uid: string, reviewId: string): Promise<void> {
   const path = `users/${uid}/reviews/${reviewId}`;
+  try {
+    await deleteDoc(doc(db, path));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function createGoal(
+  uid: string,
+  input: {
+    title: string;
+    why: string;
+    period: GoalPeriod;
+    createdDate: string;
+    habitIds?: string[];
+    showOnHome?: boolean;
+  }
+): Promise<string> {
+  const title = truncateText(input.title, LIMITS.TITLE_MAX);
+  const why = truncateText(input.why, LIMITS.GOAL_WHY_MAX);
+  if (!title || !why) {
+    throw new Error('Başlık ve “Neden?” cümlesi zorunludur.');
+  }
+  const goalId = generateSafeId('gl');
+  const path = `users/${uid}/goals/${goalId}`;
+  const habitIds = Array.isArray(input.habitIds)
+    ? Array.from(new Set(input.habitIds)).slice(0, 30)
+    : [];
+  const showOnHome = Boolean(input.showOnHome);
+  try {
+    await setDoc(doc(db, path), {
+      id: goalId,
+      ownerId: uid,
+      title,
+      why,
+      period: input.period,
+      cells: {},
+      habitIds,
+      showOnHome,
+      createdDate: input.createdDate,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return goalId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateGoalMeta(
+  uid: string,
+  goalId: string,
+  updates: { habitIds?: string[]; showOnHome?: boolean }
+): Promise<void> {
+  const path = `users/${uid}/goals/${goalId}`;
+  const payload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (updates.habitIds !== undefined) {
+    payload.habitIds = Array.from(new Set(updates.habitIds)).slice(0, 30);
+  }
+  if (updates.showOnHome !== undefined) {
+    payload.showOnHome = Boolean(updates.showOnHome);
+  }
+  try {
+    await updateDoc(doc(db, path), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateGoalCells(
+  uid: string,
+  goal: Goal,
+  nextCells: Record<string, GoalStage>
+): Promise<void> {
+  const path = `users/${uid}/goals/${goal.id}`;
+  // Strip 0 entries to keep Firestore documents compact (max 52 keys)
+  const compact: Record<string, GoalStage> = {};
+  for (const [k, v] of Object.entries(nextCells)) {
+    const idx = Number(k);
+    if (Number.isInteger(idx) && idx >= 0 && idx < 52 && (v === 25 || v === 50 || v === 75 || v === 100)) {
+      compact[String(idx)] = v;
+    }
+  }
+  try {
+    await updateDoc(doc(db, path), {
+      cells: compact,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteGoal(uid: string, goalId: string): Promise<void> {
+  const path = `users/${uid}/goals/${goalId}`;
+  try {
+    await deleteDoc(doc(db, path));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function createFutureLetter(
+  uid: string,
+  input: { title: string; content: string; createdDate: string; unlockDate: string }
+): Promise<string> {
+  const title = truncateText(input.title, LIMITS.LETTER_TITLE_MAX);
+  const content = input.content.trim().slice(0, LIMITS.LETTER_CONTENT_MAX);
+  if (!title || !content) {
+    throw new Error('Başlık ve mektup metni zorunludur.');
+  }
+  const letterId = generateSafeId('lt');
+  const path = `users/${uid}/letters/${letterId}`;
+  try {
+    await setDoc(doc(db, path), {
+      id: letterId,
+      ownerId: uid,
+      title,
+      content,
+      createdDate: input.createdDate,
+      unlockDate: input.unlockDate,
+      openedDate: '',
+      createdAt: serverTimestamp(),
+    });
+    return letterId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function markLetterOpened(
+  uid: string,
+  letterId: string,
+  openedDate: string
+): Promise<void> {
+  const path = `users/${uid}/letters/${letterId}`;
+  try {
+    await updateDoc(doc(db, path), {
+      openedDate,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteFutureLetter(uid: string, letterId: string): Promise<void> {
+  const path = `users/${uid}/letters/${letterId}`;
   try {
     await deleteDoc(doc(db, path));
   } catch (error) {

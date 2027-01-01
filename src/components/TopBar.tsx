@@ -1,25 +1,46 @@
 import { useState, useRef, useEffect } from 'react';
-import { CalendarDays, CheckSquare, FileText, LogOut } from 'lucide-react';
+import {
+  CalendarDays,
+  CheckSquare,
+  FileText,
+  Infinity as InfinityIcon,
+  LogOut,
+  Mail,
+  Settings,
+} from 'lucide-react';
+import type { TranslationStrings } from '../i18n';
 
-export type ActiveTab = 'today' | 'matrix' | 'review';
+export type ActiveTab = 'today' | 'matrix' | 'goals' | 'review' | 'letters';
 
 interface TopBarProps {
   activeTab: ActiveTab;
   onTabChange: (tab: ActiveTab) => void;
   userName: string;
   userEmail?: string | null;
+  strings: TranslationStrings;
+  onOpenSettings: () => void;
   onSignOut: () => void;
 }
 
-const NAV_ITEMS: { id: ActiveTab; label: string; shortLabel: string; icon: typeof CheckSquare }[] = [
-  { id: 'today', label: 'Bugün', shortLabel: 'Bugün', icon: CheckSquare },
-  { id: 'matrix', label: 'Çizelge', shortLabel: 'Çizelge', icon: CalendarDays },
-  { id: 'review', label: 'Değerlendirme', shortLabel: 'Rapor', icon: FileText },
-];
-
-export function TopBar({ activeTab, onTabChange, userName, userEmail, onSignOut }: TopBarProps) {
+export function TopBar({
+  activeTab,
+  onTabChange,
+  userName,
+  userEmail,
+  strings,
+  onOpenSettings,
+  onSignOut,
+}: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+
+  const navItems: { id: ActiveTab; label: string; shortLabel: string; icon: typeof CheckSquare }[] = [
+    { id: 'today', label: strings.navToday, shortLabel: strings.navToday, icon: CheckSquare },
+    { id: 'matrix', label: strings.navMatrix, shortLabel: strings.navMatrix, icon: CalendarDays },
+    { id: 'goals', label: strings.navGoals, shortLabel: strings.navShortGoals, icon: InfinityIcon },
+    { id: 'review', label: strings.navReview, shortLabel: strings.navShortReview, icon: FileText },
+    { id: 'letters', label: strings.navLetters, shortLabel: strings.navShortLetters, icon: Mail },
+  ];
 
   useEffect(() => {
     function handleOutside(e: MouseEvent) {
@@ -38,7 +59,7 @@ export function TopBar({ activeTab, onTabChange, userName, userEmail, onSignOut 
   return (
     <>
       <header className="sticky top-0 z-30 bg-paper/95 backdrop-blur-sm border-b border-paper-rule">
-        <div className="max-w-6xl mx-auto px-4 md:px-10 h-14 md:h-16 flex items-center justify-between gap-8">
+        <div className="max-w-6xl mx-auto px-4 md:px-10 h-14 md:h-16 flex items-center justify-between gap-6">
           {/* Zone 1: Single-element Brand Wordmark */}
           <button
             type="button"
@@ -49,8 +70,8 @@ export function TopBar({ activeTab, onTabChange, userName, userEmail, onSignOut 
           </button>
 
           {/* Zone 2: Desktop concise text nav links */}
-          <nav aria-label="Ana bölümler" className="hidden md:flex items-center gap-8">
-            {NAV_ITEMS.map((item) => {
+          <nav aria-label="Ana bölümler" className="hidden md:flex items-center gap-7">
+            {navItems.map((item) => {
               const active = activeTab === item.id;
               return (
                 <button
@@ -109,12 +130,24 @@ export function TopBar({ activeTab, onTabChange, userName, userEmail, onSignOut 
                   role="menuitem"
                   onClick={() => {
                     setMenuOpen(false);
+                    onOpenSettings();
+                  }}
+                  className="w-full px-4 py-2.5 text-left text-sm text-ink hover:bg-paper-soft flex items-center gap-2.5 transition-colors"
+                >
+                  <Settings className="w-4 h-4 text-ink-muted" aria-hidden="true" />
+                  <span>{strings.settings}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
                     onSignOut();
                   }}
                   className="w-full px-4 py-2.5 text-left text-sm text-rust hover:bg-rust-tint flex items-center gap-2.5 transition-colors"
                 >
                   <LogOut className="w-4 h-4" aria-hidden="true" />
-                  <span>Çıkış yap</span>
+                  <span>{strings.signOut}</span>
                 </button>
               </div>
             ) : null}
@@ -122,12 +155,12 @@ export function TopBar({ activeTab, onTabChange, userName, userEmail, onSignOut 
         </div>
       </header>
 
-      {/* Mobile fixed bottom tab bar (56px header + 64px bottom = 120px <= 15% of 844px) */}
+      {/* Mobile fixed bottom tab bar */}
       <nav
         aria-label="Mobil bölümler"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-paper-sheet/95 backdrop-blur-sm border-t border-paper-rule grid grid-cols-3 h-16"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-paper-sheet/95 backdrop-blur-sm border-t border-paper-rule grid grid-cols-5 h-16"
       >
-        {NAV_ITEMS.map((item) => {
+        {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
           return (

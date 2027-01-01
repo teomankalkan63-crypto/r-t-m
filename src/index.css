@@ -26,6 +26,34 @@
   --color-rust-tint: #F9ECE9;
 }
 
+:root {
+  color-scheme: light;
+}
+
+:root.dark {
+  color-scheme: dark;
+
+  --color-paper: #141311;
+  --color-paper-soft: #1D1B18;
+  --color-paper-sheet: #24211D;
+  --color-paper-rule: #3A352E;
+  --color-paper-rule-soft: #2E2A24;
+
+  --color-ink: #F5F1E8;
+  --color-ink-secondary: #CBC3B4;
+  --color-ink-muted: #9A9284;
+
+  --color-forest: #3E8E68;
+  --color-forest-hover: #4BA579;
+  --color-forest-tint: #1B2E24;
+
+  --color-lapis: #5B8FC9;
+  --color-lapis-tint: #1A2635;
+
+  --color-rust: #D96852;
+  --color-rust-tint: #341F1B;
+}
+
 @layer base {
   html {
     background-color: var(--color-paper);
@@ -40,6 +68,7 @@
     min-height: 100vh;
     background-color: var(--color-paper);
     color: var(--color-ink);
+    transition: background-color 180ms ease, color 180ms ease;
   }
 
   h1, h2, h3 {

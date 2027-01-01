@@ -16,6 +16,14 @@ service cloud.firestore {
       return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
     }
 
+    function isOptionalDateString(val) {
+      return val == '' || isDateString(val);
+    }
+
+    function isValidReminderTime(val) {
+      return val is string && (val == '' || (val.size() == 5 && val.matches('^([01]\\d|2[0-3]):[0-5]\\d$')));
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -41,15 +49,34 @@ service cloud.firestore {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
 
+    function isValidLanguage(lang) {
+      return lang is string && lang in ['tr', 'en', 'es', 'fr', 'de', 'pt', 'ru', 'ar', 'zh', 'ja', 'hi'];
+    }
+
+    function isValidClockFormat(fmt) {
+      return fmt is string && fmt in ['24h', '12h'];
+    }
+
+    function isValidThemeMode(t) {
+      return t is string && t in ['light', 'dark', 'system'];
+    }
+
     // --- Doğrulama Şablonları (firebase-blueprint.json ile senkron) ---
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'weekStartsOn', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'weekStartsOn', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'weekStartsOn',
+          'language', 'clockFormat', 'trashEnabled', 'theme', 'createdAt', 'updatedAt'
+        ])
         && isValidId(data.uid)
         && data.uid == userId
         && data.uid == request.auth.uid
         && isValidString(data.displayName, 1, 80)
         && (!('email' in data) || isValidString(data.email, 3, 160))
+        && (!('language' in data) || isValidLanguage(data.language))
+        && (!('clockFormat' in data) || isValidClockFormat(data.clockFormat))
+        && (!('trashEnabled' in data) || data.trashEnabled is bool)
+        && (!('theme' in data) || isValidThemeMode(data.theme))
         && data.weekStartsOn is int
         && data.weekStartsOn == 1
         && data.createdAt is timestamp
@@ -85,7 +112,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'ownerId', 'title', 'description', 'category', 'timeOfDay',
           'trackingType', 'targetValue', 'stepValue', 'unit',
-          'frequencyDays', 'archived', 'order', 'createdAt', 'updatedAt'
+          'frequencyDays', 'archived', 'order', 'reminderTime',
+          'inTrash', 'deletedDate', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && data.id == habitId
@@ -109,6 +137,9 @@ service cloud.firestore {
         && data.order is int
         && data.order >= 0
         && data.order <= 10000
+        && (!('reminderTime' in data) || isValidReminderTime(data.reminderTime))
+        && (!('inTrash' in data) || data.inTrash is bool)
+        && (!('deletedDate' in data) || (data.deletedDate is string && isOptionalDateString(data.deletedDate)))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -163,14 +194,33 @@ service cloud.firestore {
         );
     }
 
+    function isValidIncludedHabitsList(items) {
+      return items is list
+        && items.size() <= 40
+        && (
+          items.size() == 0
+          || (
+            items[0] is map
+            && items[0].keys().hasAll(['title', 'loggedText', 'ratio'])
+            && items[0].keys().hasOnly(['title', 'loggedText', 'ratio'])
+            && isValidString(items[0].title, 1, 80)
+            && isValidString(items[0].loggedText, 0, 80)
+            && items[0].ratio is number
+            && items[0].ratio >= 0
+            && items[0].ratio <= 100
+          )
+        );
+    }
+
     function isValidReview(data, userId, reviewId) {
       return data.keys().hasAll([
           'id', 'ownerId', 'weekStart', 'weekEnd', 'headline', 'summary',
           'wins', 'frictionPoints', 'recommendations', 'completionRate', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'weekStart', 'weekEnd', 'headline', 'summary',
-          'wins', 'frictionPoints', 'recommendations', 'completionRate', 'createdAt'
+          'id', 'ownerId', 'weekStart', 'weekEnd', 'period', 'headline', 'summary',
+          'wins', 'frictionPoints', 'recommendations', 'completionRate',
+          'motivationQuote', 'includedHabits', 'createdAt'
         ])
         && isValidId(data.id)
         && data.id == reviewId
@@ -179,14 +229,68 @@ service cloud.firestore {
         && data.ownerId == request.auth.uid
         && isDateString(data.weekStart)
         && isDateString(data.weekEnd)
+        && (!('period' in data) || data.period in ['daily', 'weekly', 'yearly'])
         && isValidString(data.headline, 1, 140)
         && isValidString(data.summary, 1, 1000)
         && isValidBoundedTextList(data.wins, 5)
         && isValidBoundedTextList(data.frictionPoints, 5)
         && isValidRecommendationList(data.recommendations)
+        && (!('motivationQuote' in data) || isValidString(data.motivationQuote, 0, 260))
+        && (!('includedHabits' in data) || isValidIncludedHabitsList(data.includedHabits))
         && data.completionRate is number
         && data.completionRate >= 0
         && data.completionRate <= 100
+        && data.createdAt is timestamp;
+    }
+
+    function isValidHabitIdList(items) {
+      return items is list
+        && items.size() <= 30
+        && (items.size() == 0 || isValidId(items[0]));
+    }
+
+    function isValidGoal(data, userId, goalId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'why', 'period', 'cells', 'createdDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'why', 'period', 'cells',
+          'habitIds', 'showOnHome', 'createdDate', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == goalId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidString(data.title, 1, 80)
+        && isValidString(data.why, 1, 180)
+        && data.period in ['weekly', 'monthly', 'yearly']
+        && data.cells is map
+        && data.cells.size() <= 52
+        && (!('habitIds' in data) || isValidHabitIdList(data.habitIds))
+        && (!('showOnHome' in data) || data.showOnHome is bool)
+        && isDateString(data.createdDate)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLetter(data, userId, letterId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'content', 'createdDate', 'unlockDate', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'content', 'createdDate', 'unlockDate', 'openedDate', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == letterId
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidString(data.title, 1, 100)
+        && isValidString(data.content, 1, 4000)
+        && isDateString(data.createdDate)
+        && isDateString(data.unlockDate)
+        && (!('openedDate' in data) || (data.openedDate is string && isOptionalDateString(data.openedDate)))
         && data.createdAt is timestamp;
     }
 
@@ -207,7 +311,10 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'weekStartsOn', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'email', 'weekStartsOn',
+          'language', 'clockFormat', 'trashEnabled', 'theme', 'updatedAt'
+        ]);
 
       allow delete: if false;
 
@@ -236,10 +343,12 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'description', 'category', 'timeOfDay',
               'trackingType', 'targetValue', 'stepValue', 'unit',
-              'frequencyDays', 'order', 'updatedAt'
+              'frequencyDays', 'order', 'reminderTime', 'updatedAt'
             ])
             // Eylem 2: Arşivle veya geri yükle
             || incoming().diff(existing()).affectedKeys().hasOnly(['archived', 'updatedAt'])
+            // Eylem 3: Çöp kutusuna taşı veya çöp kutusundan geri yükle
+            || incoming().diff(existing()).affectedKeys().hasOnly(['inTrash', 'deletedDate', 'updatedAt'])
           );
 
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(habitId);
@@ -293,7 +402,7 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(userId) && isDateString(weekStart);
       }
 
-      // AI Haftalık Değerlendirmeler
+      // AI Değerlendirmeler (Günlük / Haftalık / Yıllık)
       match /reviews/{reviewId} {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(reviewId);
         allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
@@ -306,6 +415,61 @@ service cloud.firestore {
 
         allow update: if false;
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(reviewId);
+      }
+
+      // Hedefler (Sonsuzluk / Güneş-Ay)
+      match /goals/{goalId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(goalId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(goalId)
+          && isValidGoal(incoming(), userId, goalId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(goalId)
+          && isValidGoal(incoming(), userId, goalId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdDate == existing().createdDate
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'why', 'cells', 'habitIds', 'showOnHome', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(goalId);
+      }
+
+      // Geleceğe Mektuplar (1 yıl sonra açılır)
+      match /letters/{letterId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(letterId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(letterId)
+          && isValidLetter(incoming(), userId, letterId)
+          && incoming().createdAt == request.time;
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(letterId)
+          && isValidLetter(incoming(), userId, letterId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().title == existing().title
+          && incoming().content == existing().content
+          && incoming().createdDate == existing().createdDate
+          && incoming().unlockDate == existing().unlockDate
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['openedDate']);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(letterId);
       }
     }
   }

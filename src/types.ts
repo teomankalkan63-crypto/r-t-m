@@ -4,11 +4,52 @@ export type TimeOfDay = 'morning' | 'afternoon' | 'evening' | 'anytime';
 
 export type TrackingType = 'boolean' | 'numeric';
 
+export type LanguageCode =
+  | 'tr'
+  | 'en'
+  | 'es'
+  | 'fr'
+  | 'de'
+  | 'pt'
+  | 'ru'
+  | 'ar'
+  | 'zh'
+  | 'ja'
+  | 'hi';
+
+export type ClockFormat = '24h' | '12h';
+
+export type ThemeMode = 'light' | 'dark' | 'system';
+
+export type ReviewPeriod = 'daily' | 'weekly' | 'yearly';
+
+export type GoalPeriod = 'weekly' | 'monthly' | 'yearly';
+
+export type GoalStage = 0 | 25 | 50 | 75 | 100;
+
+export interface UserSettings {
+  language: LanguageCode;
+  clockFormat: ClockFormat;
+  trashEnabled: boolean;
+  theme: ThemeMode;
+}
+
+export const DEFAULT_USER_SETTINGS: UserSettings = {
+  language: 'tr',
+  clockFormat: '24h',
+  trashEnabled: true,
+  theme: 'light',
+};
+
 export interface UserProfile {
   uid: string;
   displayName: string;
   email?: string;
   weekStartsOn: 1;
+  language?: LanguageCode;
+  clockFormat?: ClockFormat;
+  trashEnabled?: boolean;
+  theme?: ThemeMode;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -27,6 +68,9 @@ export interface Habit {
   frequencyDays: number[]; // 0 = Pazar, 1 = Pazartesi, ..., 6 = Cumartesi
   archived: boolean;
   order: number;
+  reminderTime?: string; // Canonical "HH:mm" (24h) or ""
+  inTrash?: boolean;
+  deletedDate?: string; // YYYY-MM-DD or ""
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -41,6 +85,7 @@ export interface HabitFormInput {
   stepValue: number;
   unit: string;
   frequencyDays: number[];
+  reminderTime: string;
 }
 
 export interface HabitLog {
@@ -77,21 +122,32 @@ export interface ReviewRecommendation {
   suggestedHabit?: SuggestedHabitTemplate;
 }
 
+export interface ReviewIncludedHabit {
+  title: string;
+  loggedText: string;
+  ratio: number;
+}
+
 export interface WeeklyReview {
   id: string;
   ownerId: string;
   weekStart: string;
   weekEnd: string;
+  period?: ReviewPeriod;
   headline: string;
   summary: string;
   wins: string[];
   frictionPoints: string[];
   recommendations: ReviewRecommendation[];
   completionRate: number;
+  motivationQuote?: string;
+  includedHabits?: ReviewIncludedHabit[];
   createdAt?: unknown;
 }
 
 export interface WeeklyReviewRequestPayload {
+  period?: ReviewPeriod;
+  language?: LanguageCode;
   weekStart: string;
   weekEnd: string;
   completionRate: number;
@@ -117,6 +173,31 @@ export interface WeeklyReviewRequestPayload {
     completed: number;
     scheduled: number;
   }[];
+}
+
+export interface Goal {
+  id: string;
+  ownerId: string;
+  title: string;
+  why: string;
+  period: GoalPeriod;
+  cells: Record<string, GoalStage>; // "0".."51" -> 0 | 25 | 50 | 75 | 100
+  habitIds?: string[]; // Linked habit IDs (optional)
+  showOnHome?: boolean; // Pin to Today home screen between habits and daily summary
+  createdDate: string; // YYYY-MM-DD
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface FutureLetter {
+  id: string;
+  ownerId: string;
+  title: string;
+  content: string;
+  createdDate: string; // YYYY-MM-DD
+  unlockDate: string; // YYYY-MM-DD (1 year later)
+  openedDate?: string; // YYYY-MM-DD or ""
+  createdAt?: unknown;
 }
 
 export const CATEGORY_LABELS: Record<HabitCategory, string> = {

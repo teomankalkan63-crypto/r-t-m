@@ -9,41 +9,108 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
+import { Sparkles } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { GoalsView } from './components/GoalsView';
 import { HabitFormModal } from './components/HabitFormModal';
+import { LettersView } from './components/LettersView';
+import { SettingsModal } from './components/SettingsModal';
 import { TodayView } from './components/TodayView';
 import { TopBar, type ActiveTab } from './components/TopBar';
 import { WeeklyMatrixView } from './components/WeeklyMatrixView';
 import { WeeklyReviewView } from './components/WeeklyReviewView';
 import { WelcomeCover } from './components/WelcomeCover';
+import { getLanguageDir, getMotivationQuote, getStrings } from './i18n';
 import { auth, googleProvider, googleWebClientId, testConnection } from './lib/firebase';
 import {
+  createFutureLetter,
+  createGoal,
   createHabit,
+  deleteFutureLetter,
+  deleteGoal,
   deleteHabit,
   deleteWeeklyReview,
   ensureUserProfile,
+  markLetterOpened,
+  saveUserSettings,
   saveWeeklyReflection,
   saveWeeklyReview,
   seedStarterHabits,
   setHabitArchived,
+  setHabitInTrash,
+  subscribeGoals,
   subscribeHabits,
+  subscribeLetters,
   subscribeLogsInRange,
   subscribeReflection,
   subscribeReviews,
+  updateGoalCells,
+  updateGoalMeta,
   updateHabitDetails,
   upsertHabitLog,
 } from './lib/firestoreService';
-import type {
-  Habit,
-  HabitFormInput,
-  HabitLog,
-  SuggestedHabitTemplate,
-  WeeklyReflection,
-  WeeklyReview,
+import {
+  DEFAULT_USER_SETTINGS,
+  type FutureLetter,
+  type Goal,
+  type GoalPeriod,
+  type GoalStage,
+  type Habit,
+  type HabitFormInput,
+  type HabitLog,
+  type ReviewPeriod,
+  type SuggestedHabitTemplate,
+  type UserSettings,
+  type WeeklyReflection,
+  type WeeklyReview,
 } from './types';
-import { addDays, getTodayKey, getWeekStartMonday } from './utils/dates';
-import { buildWeeklyReviewPayload, isHabitCompleted } from './utils/habits';
-import { makeLogId } from './utils/validation';
+import { addDays, getTodayKey, getWeekStartMonday, getYearRange } from './utils/dates';
+import { getGoalStats, percentToGoalStage } from './utils/goals';
+import {
+  buildPeriodReviewPayload,
+  calculateDailySummary,
+  getHabitCompletionRatio,
+  getLogForHabitDate,
+  isHabitCompleted,
+} from './utils/habits';
+import {
+  makeLogId,
+  VALID_CLOCK_FORMATS,
+  VALID_LANGUAGES,
+  VALID_THEME_MODES,
+} from './utils/validation';
+
+const SETTINGS_STORAGE_KEY = 'ritim_settings';
+
+function readStoredSettings(): UserSettings {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_USER_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<UserSettings>;
+    return {
+      language: VALID_LANGUAGES.includes(parsed.language as UserSettings['language'])
+        ? (parsed.language as UserSettings['language'])
+        : DEFAULT_USER_SETTINGS.language,
+      clockFormat: VALID_CLOCK_FORMATS.includes(parsed.clockFormat as UserSettings['clockFormat'])
+        ? (parsed.clockFormat as UserSettings['clockFormat'])
+        : DEFAULT_USER_SETTINGS.clockFormat,
+      theme: VALID_THEME_MODES.includes(parsed.theme as UserSettings['theme'])
+        ? (parsed.theme as UserSettings['theme'])
+        : DEFAULT_USER_SETTINGS.theme,
+      trashEnabled: typeof parsed.trashEnabled === 'boolean' ? parsed.trashEnabled : true,
+    };
+  } catch {
+    return DEFAULT_USER_SETTINGS;
+  }
+}
+
+function writeStoredSettings(settings: UserSettings): void {
+  try {
+    window.localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function formatClockTime(): string {
   const now = new Date();
@@ -51,7 +118,22 @@ function formatClockTime(): string {
 }
 
 function JournalApp() {
-  const todayKey = useMemo(() => getTodayKey(), []);
+  const [todayKey, setTodayKey] = useState(() => getTodayKey());
+
+  useEffect(() => {
+    function syncToday() {
+      const latest = getTodayKey();
+      setTodayKey((prev) => (prev === latest ? prev : latest));
+    }
+    const timer = window.setInterval(syncToday, 60_000);
+    window.addEventListener('focus', syncToday);
+    document.addEventListener('visibilitychange', syncToday);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', syncToday);
+      document.removeEventListener('visibilitychange', syncToday);
+    };
+  }, []);
 
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -61,14 +143,26 @@ function JournalApp() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('today');
   const [selectedDate, setSelectedDate] = useState(todayKey);
   const activeWeekStart = useMemo(() => getWeekStartMonday(selectedDate), [selectedDate]);
+  const [reviewPeriod, setReviewPeriod] = useState<ReviewPeriod>('weekly');
+  const [pendingGoalIdForHabit, setPendingGoalIdForHabit] = useState<string | null>(null);
+
+  const [settings, setSettings] = useState<UserSettings>(() =>
+    typeof window !== 'undefined' ? readStoredSettings() : DEFAULT_USER_SETTINGS
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const strings = useMemo(() => getStrings(settings.language), [settings.language]);
+  const textDir = useMemo(() => getLanguageDir(settings.language), [settings.language]);
 
   const [habits, setHabits] = useState<Habit[]>([]);
   const [logsMap, setLogsMap] = useState<Record<string, HabitLog>>({});
   const [reflection, setReflection] = useState<WeeklyReflection | null>(null);
   const [reviews, setReviews] = useState<WeeklyReview[]>([]);
+  const [goals, setGoals] = useState<Goal[]>([]);
+  const [letters, setLetters] = useState<FutureLetter[]>([]);
   const [dataLoading, setDataLoading] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ message: string; tone: 'ok' | 'err' } | null>(null);
+  const [toast, setToast] = useState<{ message: string; tone: 'ok' | 'err' | 'celebrate' } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const [reflectionSaving, setReflectionSaving] = useState(false);
   const [reflectionSavedAt, setReflectionSavedAt] = useState<string | null>(null);
@@ -80,11 +174,50 @@ function JournalApp() {
   const [reviewGenerating, setReviewGenerating] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
 
-  const showToast = useCallback((message: string, tone: 'ok' | 'err' = 'ok') => {
+  useEffect(() => {
+    document.documentElement.lang = settings.language;
+    document.documentElement.dir = textDir;
+  }, [settings.language, textDir]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+
+    function applyTheme() {
+      const useDark =
+        settings.theme === 'dark' || (settings.theme === 'system' && media.matches);
+      root.classList.toggle('dark', useDark);
+      root.style.colorScheme = useDark ? 'dark' : 'light';
+    }
+
+    applyTheme();
+    if (settings.theme === 'system') {
+      media.addEventListener('change', applyTheme);
+      return () => media.removeEventListener('change', applyTheme);
+    }
+    return undefined;
+  }, [settings.theme]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showToast = useCallback((message: string, tone: 'ok' | 'err' | 'celebrate' = 'ok') => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToast({ message, tone });
-    window.setTimeout(() => {
-      setToast((prev) => (prev?.message === message ? null : prev));
-    }, 3200);
+    toastTimerRef.current = window.setTimeout(
+      () => {
+        setToast((prev) => (prev?.message === message ? null : prev));
+        toastTimerRef.current = null;
+      },
+      tone === 'celebrate' ? 4200 : 3200
+    );
   }, []);
 
   const socialLoginInitRef = useRef<Promise<void> | null>(null);
@@ -133,7 +266,26 @@ function JournalApp() {
       setDataError(null);
       if (nextUser) {
         try {
-          await ensureUserProfile(nextUser);
+          const profile = await ensureUserProfile(nextUser);
+          if (profile) {
+            const merged: UserSettings = {
+              language: VALID_LANGUAGES.includes(profile.language as UserSettings['language'])
+                ? (profile.language as UserSettings['language'])
+                : readStoredSettings().language,
+              clockFormat: VALID_CLOCK_FORMATS.includes(profile.clockFormat as UserSettings['clockFormat'])
+                ? (profile.clockFormat as UserSettings['clockFormat'])
+                : readStoredSettings().clockFormat,
+              theme: VALID_THEME_MODES.includes(profile.theme as UserSettings['theme'])
+                ? (profile.theme as UserSettings['theme'])
+                : readStoredSettings().theme,
+              trashEnabled:
+                typeof profile.trashEnabled === 'boolean'
+                  ? profile.trashEnabled
+                  : readStoredSettings().trashEnabled,
+            };
+            setSettings(merged);
+            writeStoredSettings(merged);
+          }
         } catch (err) {
           console.error('Profil oluşturma hatası:', err);
         }
@@ -142,6 +294,8 @@ function JournalApp() {
         setLogsMap({});
         setReflection(null);
         setReviews([]);
+        setGoals([]);
+        setLetters([]);
         setDataLoading(false);
       }
     });
@@ -151,12 +305,19 @@ function JournalApp() {
     };
   }, []);
 
-  // Dinamik sorgu aralığı: seçili haftanın en az 120 gün gerisine kadar (seri hesapları için)
+  // Dinamik sorgu aralığı: seçili yılın başını ve en az 120 gün gerisini kapsar
   const logsStartDate = useMemo(() => {
     const earlier = selectedDate < todayKey ? selectedDate : todayKey;
-    return addDays(earlier, -120);
+    const lookback = addDays(earlier, -120);
+    const yearStart = getYearRange(selectedDate).start;
+    return yearStart < lookback ? yearStart : lookback;
   }, [selectedDate, todayKey]);
-  const logsEndDate = useMemo(() => addDays(activeWeekStart, 6), [activeWeekStart]);
+  const logsEndDate = useMemo(() => {
+    const weekEnd = addDays(activeWeekStart, 6);
+    const yearEnd = getYearRange(selectedDate).end;
+    const base = weekEnd > todayKey ? weekEnd : todayKey;
+    return reviewPeriod === 'yearly' && yearEnd > base ? yearEnd : base;
+  }, [activeWeekStart, selectedDate, todayKey, reviewPeriod]);
 
   const uid = user?.uid;
 
@@ -203,10 +364,24 @@ function JournalApp() {
       (err) => console.error(err)
     );
 
+    const unsubGoals = subscribeGoals(
+      uid,
+      (list) => setGoals(list),
+      (err) => console.error(err)
+    );
+
+    const unsubLetters = subscribeLetters(
+      uid,
+      (list) => setLetters(list),
+      (err) => console.error(err)
+    );
+
     return () => {
       window.clearTimeout(loadTimer);
       unsubHabits();
       unsubReviews();
+      unsubGoals();
+      unsubLetters();
     };
   }, [authReady, uid, showToast]);
 
@@ -338,18 +513,28 @@ function JournalApp() {
   }
 
   function handleOpenNew() {
+    setPendingGoalIdForHabit(null);
+    setEditingHabit(null);
+    setInitialTemplate(null);
+    setModalOpen(true);
+  }
+
+  function handleOpenNewHabitForGoal(goalId: string) {
+    setPendingGoalIdForHabit(goalId);
     setEditingHabit(null);
     setInitialTemplate(null);
     setModalOpen(true);
   }
 
   function handleEditHabit(habit: Habit) {
+    setPendingGoalIdForHabit(null);
     setInitialTemplate(null);
     setEditingHabit(habit);
     setModalOpen(true);
   }
 
   function handleAddSuggestedHabit(template: SuggestedHabitTemplate) {
+    setPendingGoalIdForHabit(null);
     setEditingHabit(null);
     setInitialTemplate(template);
     setModalOpen(true);
@@ -361,8 +546,21 @@ function JournalApp() {
       await updateHabitDetails(uid, editingHabit.id, input, editingHabit.order);
       showToast('Alışkanlık güncellendi.');
     } else {
-      await createHabit(uid, input, habits.length);
-      showToast('Yeni alışkanlık eklendi.');
+      const createdId = await createHabit(uid, input, habits.length);
+      if (pendingGoalIdForHabit) {
+        const targetGoal = goals.find((g) => g.id === pendingGoalIdForHabit);
+        if (targetGoal) {
+          const nextIds = Array.from(new Set([...(targetGoal.habitIds ?? []), createdId]));
+          await updateGoalMeta(uid, targetGoal.id, { habitIds: nextIds }).catch(() => undefined);
+          setGoals((prev) =>
+            prev.map((g) => (g.id === targetGoal.id ? { ...g, habitIds: nextIds } : g))
+          );
+        }
+        setPendingGoalIdForHabit(null);
+        showToast('Alışkanlık oluşturuldu ve hedefe bağlandı.');
+      } else {
+        showToast('Yeni alışkanlık eklendi.');
+      }
     }
   }
 
@@ -376,13 +574,200 @@ function JournalApp() {
     }
   }
 
-  async function handleDeleteHabit(habit: Habit) {
+  async function handleTrashHabit(habit: Habit) {
     if (!uid) return;
     try {
+      await setHabitInTrash(uid, habit.id, true, todayKey);
+      showToast('Alışkanlık çöp kutusuna taşındı.');
+    } catch {
+      showToast('Alışkanlık çöp kutusuna taşınamadı.', 'err');
+    }
+  }
+
+  async function handleRestoreFromTrash(habit: Habit) {
+    if (!uid) return;
+    try {
+      await setHabitInTrash(uid, habit.id, false, '');
+      showToast('Alışkanlık geri yüklendi.');
+    } catch {
+      showToast('Alışkanlık geri yüklenemedi.', 'err');
+    }
+  }
+
+  async function handleDeletePermanent(habit: Habit) {
+    if (!uid) return;
+    try {
+      const goalsToUpdate = goals.filter((g) => g.habitIds?.includes(habit.id));
       await deleteHabit(uid, habit.id);
-      showToast('Alışkanlık silindi.');
+      if (goalsToUpdate.length > 0) {
+        setGoals((prev) =>
+          prev.map((g) =>
+            g.habitIds?.includes(habit.id)
+              ? { ...g, habitIds: g.habitIds.filter((id) => id !== habit.id) }
+              : g
+          )
+        );
+        await Promise.all(
+          goalsToUpdate.map((g) =>
+            updateGoalMeta(uid, g.id, {
+              habitIds: (g.habitIds ?? []).filter((id) => id !== habit.id),
+            }).catch(() => undefined)
+          )
+        );
+      }
+      showToast('Alışkanlık kalıcı olarak silindi.');
     } catch {
       showToast('Alışkanlık silinemedi.', 'err');
+    }
+  }
+
+  function handleChangeSettings(next: UserSettings) {
+    setSettings(next);
+    writeStoredSettings(next);
+    if (uid) {
+      void saveUserSettings(uid, next).catch(() => {
+        showToast('Ayarlar buluta kaydedilemedi.', 'err');
+      });
+    }
+  }
+
+  async function handleCreateGoal(input: {
+    title: string;
+    why: string;
+    period: GoalPeriod;
+    createdDate: string;
+    habitIds?: string[];
+    showOnHome?: boolean;
+  }): Promise<string> {
+    if (!uid) throw new Error('Oturum bulunamadı.');
+    const id = await createGoal(uid, input);
+    showToast('Hedef eklendi.');
+    return id;
+  }
+
+  async function handleUpdateGoalMeta(
+    goalId: string,
+    updates: { habitIds?: string[]; showOnHome?: boolean }
+  ) {
+    if (!uid) return;
+    const prevGoal = goals.find((g) => g.id === goalId);
+    setGoals((prev) => prev.map((g) => (g.id === goalId ? { ...g, ...updates } : g)));
+    try {
+      await updateGoalMeta(uid, goalId, updates);
+      if (updates.showOnHome !== undefined) {
+        showToast(updates.showOnHome ? 'Hedef ana ekrana sabitlendi.' : 'Hedef ana ekrandan kaldırıldı.');
+      }
+    } catch {
+      if (prevGoal) {
+        setGoals((prev) => prev.map((g) => (g.id === goalId ? prevGoal : g)));
+      }
+      showToast('Hedef ayarları güncellenemedi.', 'err');
+    }
+  }
+
+  async function handleUpdateGoalCells(goal: Goal, nextCells: Record<string, GoalStage>) {
+    if (!uid) return;
+    const prevAvg = getGoalStats(goal).averagePercent;
+    const nextGoal: Goal = { ...goal, cells: nextCells };
+    const nextAvg = getGoalStats(nextGoal).averagePercent;
+    const slotCompletedNow = Object.keys(nextCells).some(
+      (k) => nextCells[k] === 100 && (goal.cells?.[k] ?? 0) < 100
+    );
+
+    setGoals((prev) => prev.map((g) => (g.id === goal.id ? nextGoal : g)));
+    try {
+      await updateGoalCells(uid, goal, nextCells);
+      if (prevAvg < 100 && nextAvg === 100) {
+        showToast(strings.congratsGoalComplete, 'celebrate');
+      } else if (slotCompletedNow) {
+        showToast(strings.congratsGoalSlotComplete, 'celebrate');
+      }
+    } catch {
+      setGoals((prev) => prev.map((g) => (g.id === goal.id ? goal : g)));
+      showToast('Hedef güncellenemedi.', 'err');
+    }
+  }
+
+  async function handleDeleteGoal(goalId: string, deleteLinkedHabits = false) {
+    if (!uid) return;
+    const targetGoal = goals.find((g) => g.id === goalId);
+    const prevGoals = goals;
+    const prevHabits = habits;
+    const linkedHabitIds =
+      deleteLinkedHabits && targetGoal?.habitIds
+        ? targetGoal.habitIds.filter((id) => habits.some((h) => h.id === id))
+        : [];
+
+    // Optimistic removal so pinned cards on home screen disappear immediately
+    setGoals((prev) => prev.filter((g) => g.id !== goalId));
+    if (linkedHabitIds.length > 0) {
+      const linkedSet = new Set(linkedHabitIds);
+      setHabits((prev) => prev.filter((h) => !linkedSet.has(h.id)));
+    }
+
+    try {
+      await deleteGoal(uid, goalId);
+      if (linkedHabitIds.length > 0) {
+        const linkedSet = new Set(linkedHabitIds);
+        await Promise.all(
+          linkedHabitIds.map((hid) => deleteHabit(uid, hid).catch(() => undefined))
+        );
+        // Clean references from any other goal that shared these habits
+        const otherGoals = prevGoals.filter(
+          (g) => g.id !== goalId && g.habitIds?.some((id) => linkedSet.has(id))
+        );
+        if (otherGoals.length > 0) {
+          setGoals((prev) =>
+            prev.map((g) =>
+              g.habitIds?.some((id) => linkedSet.has(id))
+                ? { ...g, habitIds: g.habitIds.filter((id) => !linkedSet.has(id)) }
+                : g
+            )
+          );
+          await Promise.all(
+            otherGoals.map((g) =>
+              updateGoalMeta(uid, g.id, {
+                habitIds: (g.habitIds ?? []).filter((id) => !linkedSet.has(id)),
+              }).catch(() => undefined)
+            )
+          );
+        }
+      }
+      showToast('Hedef silindi.');
+    } catch {
+      setGoals(prevGoals);
+      if (linkedHabitIds.length > 0) setHabits(prevHabits);
+      showToast('Hedef silinemedi.', 'err');
+    }
+  }
+
+  async function handleCreateLetter(input: {
+    title: string;
+    content: string;
+    createdDate: string;
+    unlockDate: string;
+  }): Promise<void> {
+    if (!uid) return;
+    await createFutureLetter(uid, input);
+    showToast('Mektup 1 yıl sonrası için mühürlendi.');
+  }
+
+  async function handleOpenLetter(letterId: string, openedDate: string): Promise<void> {
+    if (!uid) return;
+    try {
+      await markLetterOpened(uid, letterId, openedDate);
+    } catch {
+      showToast('Mektup durumu güncellenemedi.', 'err');
+    }
+  }
+
+  async function handleDeleteLetter(letterId: string): Promise<void> {
+    if (!uid) return;
+    try {
+      await deleteFutureLetter(uid, letterId);
+      showToast('Mektup silindi.');
+    } catch {
+      showToast('Mektup silinemedi.', 'err');
     }
   }
 
@@ -396,6 +781,55 @@ function JournalApp() {
     }
   }
 
+  const celebrateHabitCompletion = useCallback(
+    (
+      habit: Habit,
+      dateKey: string,
+      prevLogs: Record<string, HabitLog>,
+      nextLogs: Record<string, HabitLog>,
+      prevCompleted: boolean,
+      nextCompleted: boolean
+    ) => {
+      if (!nextCompleted || prevCompleted) return;
+      const activePool = habits.filter((h) => !h.archived && !h.inTrash);
+      const prevDaily = calculateDailySummary(activePool, prevLogs, dateKey);
+      const nextDaily = calculateDailySummary(activePool, nextLogs, dateKey);
+
+      if (nextDaily.scheduledCount > 0 && prevDaily.ratePercent < 100 && nextDaily.ratePercent === 100) {
+        showToast(strings.congratsDayComplete, 'celebrate');
+        return;
+      }
+
+      const linkedGoalCompletedNow = goals.some((goal) => {
+        const ids = goal.habitIds ?? [];
+        if (!ids.includes(habit.id)) return false;
+        const linked = ids
+          .map((id) => activePool.find((h) => h.id === id))
+          .filter((h): h is Habit => Boolean(h));
+        if (linked.length === 0) return false;
+        const prevPct = Math.round(
+          (linked.reduce((s, h) => s + getHabitCompletionRatio(h, getLogForHabitDate(prevLogs, h.id, dateKey)), 0) /
+            linked.length) *
+            100
+        );
+        const nextPct = Math.round(
+          (linked.reduce((s, h) => s + getHabitCompletionRatio(h, getLogForHabitDate(nextLogs, h.id, dateKey)), 0) /
+            linked.length) *
+            100
+        );
+        return percentToGoalStage(prevPct) < 100 && percentToGoalStage(nextPct) === 100;
+      });
+
+      if (linkedGoalCompletedNow) {
+        showToast(strings.congratsGoalSlotComplete, 'celebrate');
+        return;
+      }
+
+      showToast(strings.congratsHabitDone, 'celebrate');
+    },
+    [goals, habits, showToast, strings.congratsDayComplete, strings.congratsGoalSlotComplete, strings.congratsHabitDone]
+  );
+
   async function handleToggleBoolean(habit: Habit, dateKey: string) {
     if (!uid) return;
     const logId = makeLogId(habit.id, dateKey);
@@ -404,9 +838,8 @@ function JournalApp() {
     const nextCompleted = !prevCompleted;
     const nextValue = nextCompleted ? 1 : 0;
 
-    // Optimistic UI update
-    setLogsMap((prev) => ({
-      ...prev,
+    const nextLogsMap: Record<string, HabitLog> = {
+      ...logsMap,
       [logId]: {
         ownerId: uid,
         habitId: habit.id,
@@ -414,7 +847,11 @@ function JournalApp() {
         completed: nextCompleted,
         value: nextValue,
       },
-    }));
+    };
+
+    // Optimistic UI update
+    setLogsMap(nextLogsMap);
+    celebrateHabitCompletion(habit, dateKey, logsMap, nextLogsMap, prevCompleted, nextCompleted);
 
     try {
       await upsertHabitLog(uid, habit.id, dateKey, nextCompleted, nextValue, Boolean(existing));
@@ -439,9 +876,10 @@ function JournalApp() {
     if (!uid) return;
     const logId = makeLogId(habit.id, dateKey);
     const existing = logsMap[logId];
+    const prevCompleted = existing ? isHabitCompleted(habit, existing) : false;
 
-    setLogsMap((prev) => ({
-      ...prev,
+    const nextLogsMap: Record<string, HabitLog> = {
+      ...logsMap,
       [logId]: {
         ownerId: uid,
         habitId: habit.id,
@@ -449,7 +887,10 @@ function JournalApp() {
         completed,
         value: nextValue,
       },
-    }));
+    };
+
+    setLogsMap(nextLogsMap);
+    celebrateHabitCompletion(habit, dateKey, logsMap, nextLogsMap, prevCompleted, completed);
 
     try {
       await upsertHabitLog(uid, habit.id, dateKey, completed, nextValue, Boolean(existing));
@@ -477,26 +918,39 @@ function JournalApp() {
     }
   }
 
-  async function handleGenerateReview(): Promise<WeeklyReview | null> {
+  async function handleGenerateReview(params: {
+    period: ReviewPeriod;
+    referenceDate: string;
+    includedHabitIds?: string[];
+    includeHabitsInReport: boolean;
+  }): Promise<WeeklyReview | null> {
     if (!user || !uid) return null;
     setReviewGenerating(true);
     setReviewError(null);
     try {
       const token = await user.getIdToken();
-      const payload = buildWeeklyReviewPayload(
+      const selectedIds =
+        params.includeHabitsInReport && params.includedHabitIds?.length
+          ? params.includedHabitIds
+          : undefined;
+      const payload = buildPeriodReviewPayload(
         habits,
         logsMap,
-        activeWeekStart,
+        params.period,
+        params.referenceDate,
         reflection?.note ?? '',
-        todayKey
+        todayKey,
+        selectedIds,
+        settings.language
       );
+      const { includedHabitSummaries, ...requestBody } = payload;
       const response = await fetch('/api/ai/weekly-review', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(requestBody),
       });
 
       const data = (await response.json()) as {
@@ -509,21 +963,30 @@ function JournalApp() {
       };
 
       if (!response.ok) {
-        setReviewError(data.error || 'Haftalık değerlendirme oluşturulamadı.');
+        setReviewError(data.error || 'Değerlendirme oluşturulamadı.');
         return null;
       }
+
+      const motivationQuote = getMotivationQuote(payload.completionRate, settings.language);
 
       const saved = await saveWeeklyReview(uid, {
         weekStart: payload.weekStart,
         weekEnd: payload.weekEnd,
+        period: params.period,
         completionRate: payload.completionRate,
-        headline: data.headline ?? 'Haftalık Değerlendirme',
+        headline: data.headline ?? strings.reviewTitle,
         summary: data.summary ?? '',
         wins: Array.isArray(data.wins) ? data.wins : [],
         frictionPoints: Array.isArray(data.frictionPoints) ? data.frictionPoints : [],
         recommendations: Array.isArray(data.recommendations) ? data.recommendations : [],
+        motivationQuote,
+        includedHabits: params.includeHabitsInReport ? includedHabitSummaries : [],
       });
-      showToast('Haftalık değerlendirme kaydedildi.');
+      if (payload.completionRate === 100) {
+        showToast(strings.congratsReportComplete, 'celebrate');
+      } else {
+        showToast('Değerlendirme kaydedildi.');
+      }
       return saved;
     } catch (err) {
       setReviewError(
@@ -550,26 +1013,33 @@ function JournalApp() {
   if (!authReady) {
     return (
       <div className="min-h-screen bg-paper flex items-center justify-center px-6">
-        <p className="font-display text-xl text-ink-muted">Ritim açılıyor…</p>
+        <p className="font-display text-xl text-ink-muted">{strings.loadingApp}</p>
       </div>
     );
   }
 
   if (!user) {
     return (
-      <WelcomeCover onSignIn={handleSignIn} signingIn={signingIn} error={authError} />
+      <WelcomeCover
+        language={settings.language}
+        onSignIn={handleSignIn}
+        signingIn={signingIn}
+        error={authError}
+      />
     );
   }
 
   const displayName = user.displayName || user.email?.split('@')[0] || 'Ritim Kullanıcısı';
 
   return (
-    <div className="min-h-screen bg-paper text-ink">
+    <div className="min-h-screen bg-paper text-ink" dir={textDir}>
       <TopBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
         userName={displayName}
         userEmail={user.email}
+        strings={strings}
+        onOpenSettings={() => setSettingsOpen(true)}
         onSignOut={handleSignOut}
       />
 
@@ -594,24 +1064,31 @@ function JournalApp() {
 
         {dataLoading ? (
           <div className="max-w-6xl mx-auto px-4 md:px-10 py-16">
-            <p className="text-sm text-ink-muted">Ajanda sayfalarınız yükleniyor…</p>
+            <p className="text-sm text-ink-muted">{strings.loadingPages}</p>
           </div>
         ) : activeTab === 'today' ? (
           <TodayView
             habits={habits}
             logsMap={logsMap}
+            goals={goals}
             selectedDate={selectedDate}
             todayKey={todayKey}
             reflectionNote={reflection?.note ?? ''}
             reflectionSaving={reflectionSaving}
             reflectionSavedAt={reflectionSavedAt}
+            settings={settings}
+            strings={strings}
             onSelectDate={setSelectedDate}
             onToggleBoolean={handleToggleBoolean}
             onAdjustNumeric={handleAdjustNumeric}
+            onUpdateGoalCells={handleUpdateGoalCells}
+            onUpdateGoalMeta={handleUpdateGoalMeta}
             onOpenNew={handleOpenNew}
             onEditHabit={handleEditHabit}
             onToggleArchive={handleToggleArchive}
-            onDeleteHabit={handleDeleteHabit}
+            onTrashHabit={handleTrashHabit}
+            onRestoreFromTrash={handleRestoreFromTrash}
+            onDeletePermanent={handleDeletePermanent}
             onSeedTemplates={handleSeedTemplates}
             onSaveReflection={handleSaveReflection}
           />
@@ -621,26 +1098,62 @@ function JournalApp() {
             logsMap={logsMap}
             weekStart={activeWeekStart}
             todayKey={todayKey}
+            language={settings.language}
+            strings={strings}
             onChangeWeek={setSelectedDate}
             onGoCurrentWeek={() => setSelectedDate(todayKey)}
             onToggleBoolean={handleToggleBoolean}
             onAdjustNumeric={handleAdjustNumeric}
             onOpenNew={handleOpenNew}
           />
+        ) : activeTab === 'goals' ? (
+          <GoalsView
+            goals={goals}
+            habits={habits}
+            logsMap={logsMap}
+            todayKey={todayKey}
+            selectedDate={selectedDate}
+            language={settings.language}
+            strings={strings}
+            onCreateGoal={handleCreateGoal}
+            onUpdateGoalMeta={handleUpdateGoalMeta}
+            onUpdateGoalCells={handleUpdateGoalCells}
+            onDeleteGoal={handleDeleteGoal}
+            onDeleteHabit={settings.trashEnabled ? handleTrashHabit : handleDeletePermanent}
+            onToggleBoolean={handleToggleBoolean}
+            onAdjustNumeric={handleAdjustNumeric}
+            onOpenNewHabitForGoal={handleOpenNewHabitForGoal}
+          />
+        ) : activeTab === 'letters' ? (
+          <LettersView
+            letters={letters}
+            todayKey={todayKey}
+            selectedDate={selectedDate}
+            language={settings.language}
+            strings={strings}
+            onCreateLetter={handleCreateLetter}
+            onOpenLetter={handleOpenLetter}
+            onDeleteLetter={handleDeleteLetter}
+          />
         ) : (
           <WeeklyReviewView
             habits={habits}
             logsMap={logsMap}
-            weekStart={activeWeekStart}
+            referenceDate={selectedDate}
             todayKey={todayKey}
             reflectionNote={reflection?.note ?? ''}
             reviews={reviews}
             generating={reviewGenerating}
             error={reviewError}
-            onChangeWeek={setSelectedDate}
+            language={settings.language}
+            strings={strings}
+            period={reviewPeriod}
+            onChangePeriod={setReviewPeriod}
+            onChangeDate={setSelectedDate}
             onGenerateReview={handleGenerateReview}
             onDeleteReview={handleDeleteReview}
             onAddSuggestedHabit={handleAddSuggestedHabit}
+            onShareFeedback={showToast}
           />
         )}
       </main>
@@ -649,21 +1162,36 @@ function JournalApp() {
         open={modalOpen}
         editingHabit={editingHabit}
         initialTemplate={initialTemplate}
+        clockFormat={settings.clockFormat}
+        strings={strings}
         onClose={() => setModalOpen(false)}
         onSubmit={handleSubmitHabit}
+      />
+
+      <SettingsModal
+        open={settingsOpen}
+        settings={settings}
+        strings={strings}
+        onClose={() => setSettingsOpen(false)}
+        onChange={handleChangeSettings}
       />
 
       {toast ? (
         <div
           role="status"
           aria-live="polite"
-          className={`fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-md text-sm font-medium border whitespace-nowrap ${
+          className={`fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] px-5 py-2.5 rounded-md text-sm font-medium border flex items-center gap-2 text-center ${
             toast.tone === 'err'
               ? 'bg-rust text-white border-rust'
-              : 'bg-ink text-white border-ink'
+              : toast.tone === 'celebrate'
+              ? 'bg-amber-500 text-stone-950 border-amber-400 shadow-lg'
+              : 'bg-ink text-paper border-ink'
           }`}
         >
-          {toast.message}
+          {toast.tone === 'celebrate' ? (
+            <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+          ) : null}
+          <span>{toast.message}</span>
         </div>
       ) : null}
     </div>
